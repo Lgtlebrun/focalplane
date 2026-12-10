@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+.pytest_cache/
+figures/
+*.pdf
+*.png
+*.gif

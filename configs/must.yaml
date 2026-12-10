@@ -1,0 +1,27 @@
+# MUST focal plane. Lengths and heights in mm.
+
+surface:                       # even asphere (Cai et al. 2025, eq. 1)
+  type: asphere
+  radius: 11698.7              # vertex radius of curvature
+  conic: 0.0
+  coefficients: [0.0, 3.76762e-11, -5.86796e-17]    # a2 (1/mm), a4 (1/mm^3), a6 (1/mm^5)
+
+module:                        # Rombach et al. 2024
+  side: 73.8
+  positioner_pitch: 6.2
+  positioners_per_side: 11     # 63 positioners: the 3 corner places hold the fiducials
+  patrol_radius: 3.6
+
+paving:                        # semi-frameless groups of 4 modules
+  diameter: 1184.428           # modules lie fully inside this circle
+  inner_gap: 0.5               # between the 4 modules of a group
+  group_gap: 4.4               # between neighbouring groups
+  fiducial_side: 12.0          # side of the fiducial hexagons where 6 module corners meet
+  centre: vertex               # vertex: the corners of 6 groups meet at the plate centre; module: a module is centred on it
+
+alignment: own_sphere          # tangent | best_height | own_sphere | tangent_sphere | common_sphere
+fit_over: module               # module | patrol_discs
+sphere_radius: 10477.594       # for tangent_sphere and common_sphere: best-fit sphere quoted by Rombach et al. 2024
+                               # (10262.2 = sphere through the asphere vertex and the plate edge)
+mesh: 64                       # each module is cut into mesh^2 equal triangles
+tolerance: 0.050               # focus tolerance along the optical axis, +- mm

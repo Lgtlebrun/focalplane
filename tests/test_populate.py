@@ -1,0 +1,79 @@
+import dataclasses
+
+import numpy as np
+import pytest
+
+from focalplane import FocalPlane
+from focalplane.module import Module
+from focalplane.populate import normals, semi_frameless, tangent_corners
+from focalplane.surface import Asphere
+
+MUST_MODULE = Module(side=73.8, positioner_pitch=6.2, positioners_per_side=11, patrol_radius=3.6)
+MUST_PAVING = dict(diameter=1184.428, inner_gap=0.5, group_gap=4.4, fiducial_side=12.0)
+
+
+def test_must_paving_fits_372_modules_inside_the_plate():
+    paving = semi_frameless(MUST_MODULE, **MUST_PAVING)
+    assert len(paving.vertices) == 372 and paving.margin >= 0
+
+
+def test_vertex_paving_is_six_fold_symmetric():
+    centres = semi_frameless(MUST_MODULE, **MUST_PAVING).centres
+    turn = np.radians(60)
+    turned = centres @ np.array([[np.cos(turn), np.sin(turn)], [-np.sin(turn), np.cos(turn)]])
+    distance = np.linalg.norm(turned[:, None] - centres[None], axis=-1)
+    assert distance.min(axis=1).max() < 1e-6
+
+
+def test_module_centred_paving_has_a_module_at_the_plate_centre():
+    paving = semi_frameless(MUST_MODULE, **MUST_PAVING, centre="module")
+    assert np.linalg.norm(paving.centres, axis=1).min() < 1e-9
+
+
+def test_unknown_centre_raises():
+    with pytest.raises(ValueError, match="centre"):
+        semi_frameless(MUST_MODULE, **MUST_PAVING, centre="group")
+
+
+def test_placed_modules_keep_their_side():
+    corners = tangent_corners(semi_frameless(MUST_MODULE, **MUST_PAVING).vertices, Asphere(10000.0))
+    sides = np.linalg.norm(corners - np.roll(corners, 1, axis=1), axis=-1)
+    assert np.allclose(sides, 73.8)
+
+
+def test_placed_modules_are_tangent_to_the_surface_at_their_centre():
+    surface = Asphere(10000.0)
+    corners = tangent_corners(semi_frameless(MUST_MODULE, **MUST_PAVING).vertices, surface)
+    centre = corners.mean(axis=1)
+    assert np.allclose(centre[:, 2], surface.z(centre[:, :2]))
+    assert np.allclose(normals(corners), surface.normal(centre[:, :2]))
+
+
+def test_common_sphere_on_the_same_sphere_leaves_only_the_tip_plane_error(small_config):
+    # positioners sit on the sphere; their tip plane, parallel to the module, is tilted by |p - c| / R against the
+    # sphere at a positioner p distant |p - c| from the module centre, and misses its sag ρ² / 2R
+    radius = small_config["surface"]["radius"]
+    small_config["surface"] = {"type": "asphere", "radius": radius}
+    plane = FocalPlane.from_dict({**small_config, "alignment": "common_sphere", "sphere_radius": radius})
+    patrol = small_config["module"]["patrol_radius"]
+    offset = np.linalg.norm(plane.module.local(plane.module.positioners), axis=-1).max()
+    assert abs(plane.spheres[0, 2] - radius) < 1e-9
+    assert np.nanmax(np.abs(plane.fibre_defocus())) <= (offset * patrol + patrol**2 / 2) / radius
+
+
+def test_own_sphere_on_a_sphere_finds_that_sphere(small_config):
+    small_config["surface"] = {"type": "asphere", "radius": 10000.0}
+    plane = FocalPlane.from_dict({**small_config, "alignment": "own_sphere"})
+    assert np.allclose(plane.spheres[:, 3], 10000.0, rtol=1e-6)
+
+
+def test_best_height_leaves_no_mean_plate_defocus(small_config):
+    plane = FocalPlane.from_dict({**small_config, "alignment": "best_height"})
+    assert np.allclose(np.nanmean(plane.plate_defocus(), axis=1), 0, atol=1e-12)
+
+
+def test_sphere_alignments_need_a_radius(small_config):
+    plane = FocalPlane.from_dict(small_config)
+    for alignment in ("tangent_sphere", "common_sphere"):
+        with pytest.raises(ValueError, match="sphere_radius"):
+            dataclasses.replace(plane, alignment=alignment)
