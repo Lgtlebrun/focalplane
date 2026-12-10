@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Focal plane</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; font: 13px/1.45 system-ui, sans-serif; color: #0b0b0b; }
+  #view { position: absolute; inset: 0; }
+  .box { position: absolute; background: rgba(255, 255, 255, 0.93); padding: 8px 12px; border-radius: 6px;
+         box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25); }
+  #panel { top: 10px; left: 10px; width: 250px; }
+  #panel h1 { font-size: 14px; margin: 0 0 2px; }
+  #description { color: #52514e; margin-bottom: 4px; }
+  fieldset { border: none; margin: 6px 0 0; padding: 0; }
+  legend { font-weight: 600; padding: 0; }
+  label { display: block; }
+  label.disabled { color: #a0a0a0; }
+  button { margin: 2px 2px 2px 0; }
+  #position { width: 150px; vertical-align: middle; }
+  .hint { color: #52514e; margin-top: 6px; font-size: 12px; }
+  #info { top: 10px; right: 10px; min-width: 230px; display: none; }
+  #info h2 { font-size: 13px; margin: 0 0 4px; }
+  #status { bottom: 10px; left: 10px; max-width: 60%; }
+  #colourbar { bottom: 10px; right: 10px; width: 260px; display: none; }
+  #gradient { height: 12px; margin: 4px 0 2px; border: 1px solid #898781; }
+  #ticks { display: flex; justify-content: space-between; }
+  .swatch { display: inline-block; width: 12px; height: 12px; border: 1px solid #898781; vertical-align: middle; }
+</style>
+</head>
+<body>
+<div id="view"></div>
+<div id="panel" class="box">
+  <h1>Focal plane</h1>
+  <div id="description"></div>
+  <fieldset><legend>Show</legend>
+    <label><input type="checkbox" id="plates" checked> module plates</label>
+    <label><input type="checkbox" id="bodies" checked> module bodies</label>
+    <label><input type="checkbox" id="positioners"> positioners (patrol discs)</label>
+    <label><input type="checkbox" id="fiducials" checked> fiducials</label>
+    <label><input type="checkbox" id="surface"> focal surface</label>
+    <label><input type="checkbox" id="collisions" checked> colliding bodies in red</label>
+    <label><input type="checkbox" id="defocus"> fibre tip - surface height</label>
+  </fieldset>
+  <fieldset><legend>Cut</legend>
+    <select id="cut"><option value="none">none</option><option value="x">plane x = const</option>
+      <option value="y">plane y = const</option></select>
+    <label><input type="checkbox" id="flip"> keep the other side</label>
+    <input type="range" id="position" step="1" value="0"> <span id="position-value">0 mm</span>
+  </fieldset>
+  <fieldset><legend>View</legend>
+    <button data-view="front">front</button><button data-view="back">back</button><button
+      data-view="side">side</button><button data-view="oblique">oblique</button>
+    <label><input type="checkbox" id="orthographic"> orthographic</label>
+  </fieldset>
+  <div class="hint">drag: rotate · right drag: pan · wheel: zoom · click a module for its numbers</div>
+</div>
+<div id="info" class="box"></div>
+<div id="status" class="box"></div>
+<div id="colourbar" class="box">
+  fibre tip - surface height (µm), nearest positioner
+  <div id="gradient"></div>
+  <div id="ticks"><span id="tick-low"></span><span>0</span><span id="tick-high"></span></div>
+  <span class="swatch" style="background: #d9d9d9"></span> no fibre reaches
+</div>
+<script>__THREE_JS__</script>
+<script>const DATA = __FOCALPLANE_DATA__;</script>
+<script>
+"use strict";
+// Draws the focal plane from DATA (lengths in mm, z = optical axis, +z towards the incoming light).
+const n = DATA.plates.length;
+const hasBodies = DATA.backs !== null;
+const R = DATA.diameter / 2;
+const bodyLength = hasBodies ? Math.max(...DATA.backs.map((b, m) =>
+  Math.hypot(...[0, 1, 2].map(k => b[0][k] - DATA.plates[m][0][k])))) : 0;
+const COLOURS = { plate: "#cfcfcf", body: "#b5b5b5", collision: "#e34948", edge: "#52514e", bodyEdge: "#8c8c8c",
+                  fiducial: "#52514e", positioner: "#0b0b0b", surface: "#2171b5", unreached: "#d9d9d9" };
+const element = id => document.getElementById(id);
+
+// renderer, cameras, controls, lights
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setClearColor(0xffffff);
+renderer.localClippingEnabled = true;
+element("view").appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const aspect = () => window.innerWidth / window.innerHeight;
+const perspective = new THREE.PerspectiveCamera(35, aspect(), 10, 50000);
+const orthographic = new THREE.OrthographicCamera(-1, 1, 1, -1, -50000, 50000);
+for (const c of [perspective, orthographic]) c.up.set(0, 0, 1);
+let camera = perspective;
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+scene.add(new THREE.AmbientLight(0xffffff, 1.2));
+const light = new THREE.DirectionalLight(0xffffff, 2.0);
+scene.add(light, light.target);
+
+function render() {
+  light.position.copy(camera.position);                 // light from the viewer
+  light.target.position.copy(controls.target);
+  renderer.render(scene, camera);
+}
+controls.addEventListener("change", render);
+
+function sizeOrthographic() {
+  const half = 1.15 * R;
+  orthographic.left = -half * aspect(); orthographic.right = half * aspect();
+  orthographic.top = half; orthographic.bottom = -half;
+  orthographic.updateProjectionMatrix();
+}
+sizeOrthographic();
+window.addEventListener("resize", () => {
+  perspective.aspect = aspect(); perspective.updateProjectionMatrix();
+  sizeOrthographic();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  render();
+});
+
+// colours
+const linear = hex => new THREE.Color(hex);
+const stops = DATA.colours.map(hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255));
+function divergingColour(value) {                        // sRGB interpolation, as matplotlib does
+  const t = Math.min(1, Math.max(0, (value / DATA.limit + 1) / 2)) * (stops.length - 1);
+  const i = Math.min(stops.length - 2, Math.floor(t)), f = t - i;
+  const rgb = stops[i].map((c, k) => c + f * (stops[i + 1][k] - c));
+  return new THREE.Color().setRGB(rgb[0], rgb[1], rgb[2], THREE.SRGBColorSpace);
+}
+element("gradient").style.background = `linear-gradient(to right, ${DATA.colours.join(", ")})`;
+element("tick-low").textContent = (-DATA.limit).toFixed(1);
+element("tick-high").textContent = "+" + DATA.limit.toFixed(1);
+
+// geometry helpers
+const v3 = p => new THREE.Vector3(p[0], p[1], p[2]);
+function meshFrom(triangles, material) {                 // triangles: flat list of xyz, 9 numbers each
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(triangles, 3));
+  geometry.computeVertexNormals();
+  return new THREE.Mesh(geometry, material);
+}
+function fan(points) {                                   // a convex polygon as triangles
+  const out = [];
+  for (let i = 1; i < points.length - 1; i++) out.push(...points[0], ...points[i], ...points[i + 1]);
+  return out;
+}
+const loop = (points, colour) => new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(points.map(v3)),
+  new THREE.LineBasicMaterial({ color: colour }));
+
+// materials
+const lambert = (colour, extra = {}) => new THREE.MeshLambertMaterial({ color: colour, side: THREE.DoubleSide,
+  polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, ...extra });
+const material = { plate: lambert(COLOURS.plate), body: lambert(COLOURS.body), collision: lambert(COLOURS.collision),
+                   fiducial: lambert(COLOURS.fiducial),
+                   defocus: new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide,
+                                                          polygonOffset: true, polygonOffsetFactor: 1,
+                                                          polygonOffsetUnits: 1 }),
+                   positioner: new THREE.MeshBasicMaterial({ color: COLOURS.positioner, side: THREE.DoubleSide }) };
+
+// collisions: modules in a pair with negative clearance
+const colliding = Array.from({ length: n }, () => []);
+const nearest = Array.from({ length: n }, () => null);
+DATA.pairs.forEach(([a, b], k) => {
+  const c = DATA.clearance[k];
+  if (c < 0) { colliding[a].push(b); colliding[b].push(a); }
+  for (const [m, other] of [[a, b], [b, a]]) if (nearest[m] === null || c < nearest[m][0]) nearest[m] = [c, other];
+});
+
+// one group per module: plate, its outline, body, defocus colours, positioners
+const modules = [];
+const pickable = [];
+const disc = (() => {                                    // patrol disc edge and positioner centre, see-through
+  const ring = new THREE.RingGeometry(DATA.patrol_radius - 0.12, DATA.patrol_radius, 32).toNonIndexed();
+  const dot = new THREE.CircleGeometry(0.35, 12).toNonIndexed();
+  const positions = [...ring.attributes.position.array, ...dot.attributes.position.array];
+  return new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+})();
+const zAxis = new THREE.Vector3(0, 0, 1);
+for (let m = 0; m < n; m++) {
+  const group = new THREE.Group();
+  const plate = meshFrom(fan(DATA.plates[m]), material.plate);
+  const outline = loop(DATA.plates[m], COLOURS.edge);
+  plate.userData.module = m;
+  group.add(plate, outline);
+  let body = null;
+  if (hasBodies) {
+    const front = DATA.plates[m], back = DATA.backs[m], faces = [];
+    for (let k = 0; k < 6; k++) {
+      const j = (k + 1) % 6;
+      faces.push(...front[k], ...front[j], ...back[j], ...front[k], ...back[j], ...back[k]);
+    }
+    faces.push(...fan(back));
+    body = meshFrom(faces, material.body);
+    body.userData.module = m;
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(body.geometry, 10),
+                                         new THREE.LineBasicMaterial({ color: COLOURS.bodyEdge }));
+    group.add(body, edges);
+  }
+  // defocus colours on the coarse mesh, triangles in the fiducial cuts left out
+  const corners = DATA.corners[m], limits = DATA.limits[m], triangles = [], colours = [];
+  DATA.mesh.forEach((bary, t) => {
+    const centre = [0, 1, 2].map(k => (bary[0][k] + bary[1][k] + bary[2][k]) / 3);
+    if (centre.some((c, k) => c > limits[k])) return;
+    const value = DATA.defocus[m][t];
+    const colour = value === null ? linear(COLOURS.unreached) : divergingColour(value);
+    for (const w of bary) {
+      for (let k = 0; k < 3; k++) triangles.push(w[0] * corners[0][k] + w[1] * corners[1][k] + w[2] * corners[2][k]);
+      colours.push(colour.r, colour.g, colour.b);
+    }
+  });
+  const defocus = meshFrom(triangles, material.defocus);
+  defocus.geometry.setAttribute("color", new THREE.Float32BufferAttribute(colours, 3));
+  defocus.userData.module = m;
+  // patrol discs at the fibre-tip height, facing along the module normal
+  const normal = v3(DATA.normals[m]);
+  const turn = new THREE.Quaternion().setFromUnitVectors(zAxis, normal);
+  const tips = DATA.tips[m];
+  const positioners = new THREE.InstancedMesh(disc, material.positioner, tips.length);
+  const matrix = new THREE.Matrix4(), one = new THREE.Vector3(1, 1, 1);
+  tips.forEach((tip, i) => positioners.setMatrixAt(i,
+    matrix.compose(v3(tip).addScaledVector(normal, 0.05), turn, one)));
+  positioners.userData.module = m;
+  group.add(defocus, positioners);
+  scene.add(group);
+  modules.push({ group, plate, outline, body, defocus, positioners });
+  pickable.push(plate, defocus);
+  if (body) pickable.push(body);
+}
+
+// fiducials and the focal surface
+const fiducials = DATA.fiducials.map(hexagon => {
+  const mesh = meshFrom(fan(hexagon), material.fiducial);
+  mesh.userData.centre = [0, 1].map(k => hexagon.reduce((s, p) => s + p[k], 0) / 6);
+  scene.add(mesh);
+  return mesh;
+});
+const cutPlane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);
+const surface = (() => {
+  const grid = DATA.surface, rings = grid.length, spokes = grid[0].length, positions = [], index = [];
+  for (const ring of grid) for (const p of ring) positions.push(...p);
+  for (let i = 0; i < rings - 1; i++) for (let j = 0; j < spokes - 1; j++) {
+    const a = i * spokes + j, b = a + spokes;
+    index.push(a, b, a + 1, a + 1, b, b + 1);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(index);
+  geometry.computeVertexNormals();
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color: COLOURS.surface, transparent: true,
+    opacity: 0.3, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: 4,
+    polygonOffsetUnits: 4, clippingPlanes: [] }));
+  scene.add(mesh);
+  return mesh;
+})();
+const selection = new THREE.LineLoop(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: "#0b0b0b",
+  depthTest: false }));
+selection.renderOrder = 1;
+selection.visible = false;
+scene.add(selection);
+
+// state of the checkboxes and the cut, applied to the scene
+const checked = id => element(id).checked;
+function inside(centre) {
+  const axis = element("cut").value;
+  if (axis === "none") return true;
+  const value = centre[axis === "x" ? 0 : 1], at = Number(element("position").value);
+  return checked("flip") ? value >= at : value <= at;
+}
+function update() {
+  const showDefocus = checked("defocus"), red = checked("collisions") && hasBodies;
+  modules.forEach((module, m) => {
+    module.group.visible = inside(DATA.centres[m]);
+    module.plate.visible = checked("plates") && !showDefocus;
+    module.outline.visible = checked("plates") || showDefocus;
+    module.defocus.visible = showDefocus;
+    module.positioners.visible = checked("positioners");
+    const hit = red && colliding[m].length > 0;
+    module.plate.material = hit ? material.collision : material.plate;
+    if (module.body) module.body.material = hit ? material.collision : material.body;
+    module.group.children.forEach(child => {
+      if (child === module.body || child.isLineSegments) child.visible = checked("bodies") && hasBodies;
+    });
+  });
+  for (const f of fiducials) f.visible = checked("fiducials") && inside(f.userData.centre);
+  surface.visible = checked("surface");
+  const axis = element("cut").value, at = Number(element("position").value), sign = checked("flip") ? 1 : -1;
+  cutPlane.normal.set(axis === "x" ? sign : 0, axis === "y" ? sign : 0, 0);
+  cutPlane.constant = -sign * at;
+  surface.material.clippingPlanes = axis === "none" ? [] : [cutPlane];
+  element("position-value").textContent = `${at} mm`;
+  element("colourbar").style.display = showDefocus ? "block" : "none";
+  render();
+}
+element("position").min = String(-Math.ceil(R));
+element("position").max = String(Math.ceil(R));
+for (const id of ["plates", "bodies", "positioners", "fiducials", "surface", "collisions", "defocus", "cut", "flip",
+                  "position"]) element(id).addEventListener("input", update);
+if (!hasBodies) for (const id of ["bodies", "collisions"]) {
+  element(id).checked = false; element(id).disabled = true; element(id).parentElement.classList.add("disabled");
+}
+
+// views
+const middle = -bodyLength / 2;
+const distance = 1.15 * R / Math.tan(THREE.MathUtils.degToRad(17.5));
+const VIEWS = {
+  front: [[0, -1e-3, distance], [0, 0, 0]],                       // from the light, down the optical axis
+  back: [[0, -1e-3, -distance - bodyLength], [0, 0, -bodyLength]],
+  side: [[0, -1.2 * distance, middle], [0, 0, middle]],
+  oblique: [[0.55 * distance, -0.95 * distance, 0.6 * distance], [0, 0, middle]],
+};
+function setView(name) {
+  const [position, target] = VIEWS[name];
+  camera.position.set(...position);
+  controls.target.set(...target);
+  camera.zoom = 1;
+  camera.updateProjectionMatrix();
+  controls.update();
+  render();
+}
+document.querySelectorAll("button[data-view]").forEach(b => b.addEventListener("click", () => setView(b.dataset.view)));
+element("orthographic").addEventListener("input", () => {
+  const next = checked("orthographic") ? orthographic : perspective;
+  next.position.copy(camera.position);
+  next.zoom = 1;
+  next.updateProjectionMatrix();
+  camera = next;
+  controls.object = camera;
+  controls.update();
+  render();
+});
+
+// numbers of a module, on click
+const fmt = (x, digits) => x === null ? "n/a" : x.toFixed(digits);
+function showModule(m) {
+  const lines = [`distance from the plate centre: ${fmt(DATA.distance[m], 1)} mm`,
+    `tilt from the optical axis: ${fmt(DATA.tilt[m], 2)}°`,
+    `largest fibre tip - surface gap: ${fmt(DATA.worst[m], 1)} µm`];
+  if (hasBodies && nearest[m]) {
+    lines.push(`smallest clearance to a neighbour: ${nearest[m][0].toFixed(3)} mm (module ${nearest[m][1]})`);
+    lines.push(colliding[m].length ? `collides with module ${colliding[m].join(", ")}` : "collides with none");
+  }
+  element("info").innerHTML = `<h2>module ${m}</h2>` + lines.join("<br>");
+  element("info").style.display = "block";
+  selection.geometry.setFromPoints(DATA.plates[m].map(p => v3(p).addScaledVector(v3(DATA.normals[m]), 0.2)));
+  selection.visible = true;
+  render();
+}
+const raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2();
+let down = null;
+renderer.domElement.addEventListener("pointerdown", e => { down = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener("pointerup", e => {
+  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+  pointer.set(e.clientX / window.innerWidth * 2 - 1, -e.clientY / window.innerHeight * 2 + 1);
+  raycaster.setFromCamera(pointer, camera);
+  const hit = raycaster.intersectObjects(pickable.filter(o => o.visible && o.parent.visible), false)[0];
+  if (hit) showModule(hit.object.userData.module);
+  else { element("info").style.display = "none"; selection.visible = false; render(); }
+});
+
+// status line
+element("description").textContent = DATA.description;
+(() => {
+  const parts = [`${n} modules`];
+  if (hasBodies) {
+    const k = DATA.clearance.indexOf(Math.min(...DATA.clearance));
+    const count = DATA.clearance.filter(c => c < 0).length;
+    parts.push(`bodies ${bodyLength.toFixed(0)} mm long`,
+               `${count} colliding pair${count === 1 ? "" : "s"} of neighbouring bodies`,
+               `smallest clearance ${DATA.clearance[k].toFixed(3)} mm (modules ${DATA.pairs[k].join(" and ")})`);
+  } else parts.push("no module bodies (set body_length in the module configuration)");
+  element("status").textContent = parts.join(" · ");
+})();
+
+// initial state from the address, e.g. viewer.html#view=back&defocus=1&cut=x&at=0, or #module=12&zoom=10 for a
+// close view of module 12
+const params = new URLSearchParams(window.location.hash.slice(1));
+for (const id of ["plates", "bodies", "positioners", "fiducials", "surface", "collisions", "defocus", "flip",
+                  "orthographic"]) if (params.has(id) && !element(id).disabled) element(id).checked = params.get(id) === "1";
+if (params.has("cut")) element("cut").value = params.get("cut");
+if (params.has("at")) element("position").value = params.get("at");
+if (checked("orthographic")) element("orthographic").dispatchEvent(new Event("input"));
+setView(params.get("view") || "oblique");
+if (params.has("module") && params.has("zoom")) {
+  const offset = camera.position.clone().sub(controls.target).divideScalar(Number(params.get("zoom")));
+  controls.target.copy(v3(DATA.centres[Number(params.get("module"))]));
+  camera.position.copy(controls.target).add(offset);
+  controls.update();
+}
+update();
+if (params.has("module")) showModule(Number(params.get("module")));
+</script>
+</body>
+</html>

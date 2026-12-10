@@ -204,17 +204,33 @@ class FocalPlane:
         dz = q[..., 2] + self.lift[:, positioner] - self.surface.z(q[..., :2])
         return np.where(self.uncut[:, point], dz, np.nan)
 
+    def defocus_at(self, points) -> np.ndarray:
+        """Fibre tip - surface height (n, T) in mm at the same points of every module, for the nearest positioner.
+
+        Parameters
+        ----------
+        points : array (T, 3)
+            Barycentric weights of the points.
+
+        Returns
+        -------
+        array (n, T)
+            NaN where no fibre reaches and in the fiducial cuts.
+        """
+        points = np.asarray(points, dtype=float)
+        nearest = self.module.nearest_positioner(points)
+        reached = np.zeros(len(points), dtype=bool)
+        reached[self.module.patrol_pairs(points)[1]] = True
+        q = on_modules(self.corners, points)
+        dz = q[..., 2] + self.lift[:, nearest] - self.surface.z(q[..., :2])
+        return np.where(self.module.uncut(points, self.paving.corner_cut) & reached, dz, np.nan)
+
     def defocus_map(self) -> np.ndarray:
         """Fibre tip - surface height (n, T) in mm at each mesh triangle, for the nearest positioner.
 
         NaN where no fibre reaches and in the fiducial cuts.
         """
-        nearest = self.module.nearest_positioner(self.points)
-        reached = np.zeros(len(self.points), dtype=bool)
-        reached[self.pairs[1]] = True
-        q = on_modules(self.corners, self.points)
-        dz = q[..., 2] + self.lift[:, nearest] - self.surface.z(q[..., :2])
-        return np.where(self.uncut & reached, dz, np.nan)
+        return self.defocus_at(self.points)
 
     def worst_per_module(self) -> np.ndarray:
         """Largest |fibre tip - surface height| (n,) in each module, over its patrol discs (mm)."""
@@ -237,6 +253,46 @@ class FocalPlane:
         dz = np.abs(dz[~np.isnan(dz)])
         return {"worst": float(dz.max()), "rms": float(np.sqrt(np.mean(dz**2))),
                 "within": float(np.mean(dz <= self.tolerance))}
+
+    def clearances(self) -> tuple[np.ndarray, np.ndarray]:
+        """Clearance between the bodies of neighbouring modules (`Module.body_length` must be set).
+
+        Each body is the plate outline carried `body_length` behind the plate along its normal (see `scene`); the
+        neighbours are the modules sharing a corner region.
+
+        Returns
+        -------
+        pairs : array of int (k, 2)
+            The two modules of each neighbouring pair.
+        clearance : array (k,)
+            Gap between the two bodies (mm), from the separating-axis test: their distance when the nearest
+            features are two faces, a lower bound otherwise; negative when they overlap, by that depth.
+        """
+        from .scene import body_clearances
+
+        return body_clearances(self)
+
+    def view(self, path, mesh: int = 24):
+        """Write a 3D viewer of the focal plane: one HTML file, which opens offline in any browser.
+
+        The viewer rotates, zooms and pans; checkboxes show the plates, bodies, positioners, fiducials and focal
+        surface, colliding bodies in red and the fibre tip - surface height in colour; a cut hides the modules on
+        one side of a plane; clicking a module shows its numbers.
+
+        Parameters
+        ----------
+        path : str or Path
+            Where to write it (".html" added when the path has no suffix).
+        mesh : int, optional
+            The defocus colours are drawn on mesh² triangles per module.
+
+        Returns
+        -------
+        Path
+        """
+        from .scene import write_viewer
+
+        return write_viewer(self, path, mesh)
 
     @property
     def description(self) -> str:

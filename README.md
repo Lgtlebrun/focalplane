@@ -62,8 +62,33 @@ which places them again.
   | `common_sphere` | tangent to one sphere of radius `sphere_radius` on the axis | positioners on that sphere |
 
 - `focalplane`: `FocalPlane`, built from a configuration; defocus maps, summaries and plots.
+- `scene`: the 3D geometry (plate outlines with cut corners, module bodies, fiducials), the clearance between
+  neighbouring bodies and the HTML viewer.
 
 Every plot method takes an optional `figpath` (saved as PDF when the path has no suffix) and returns the figure.
+
+## 3D viewer and collisions
+
+```python
+fp.view("figures/must")                 # figures/must.html, one file of ~3 MB
+pairs, clearance = fp.clearances()      # neighbouring modules and the gap between their bodies (mm, < 0: overlap)
+```
+
+The module body is the plate outline carried `body_length` behind the plate along the module normal, its back
+scaled to `body_back_side` when that is set (both in the `module` section of the configuration). The clearance comes
+from the separating-axis test: it is the true distance when the nearest features are two faces (neighbours side by
+side), a lower bound otherwise, and minus the overlap depth when two bodies overlap.
+
+The HTML file holds three.js, the data and the viewer: it opens offline in any browser (in VSCode: right-click,
+Download, then open it). Drag to rotate, right-drag to pan, scroll to zoom; checkboxes show the plates, bodies,
+positioners (patrol discs), fiducials, focal surface, colliding bodies in red and the fibre tip - surface height;
+a cut hides the modules beyond a plane x or y = const; clicking a module shows its numbers. The address sets the
+starting state, e.g. `must.html#view=back&defocus=1&cut=x&at=0`, or `#module=12&zoom=10` for a close view of
+module 12 (keys: `view` front/back/side/oblique, the checkbox names `plates`, `bodies`, `positioners`,
+`fiducials`, `surface`, `collisions`, `defocus`, `orthographic` with 0 or 1, `cut` x/y, `at` in mm, `flip`,
+`module`, `zoom`).
+
+The bundled three.js (`src/focalplane/three.min.js`, MIT licence) is made by `tools/build_three.sh VERSION`.
 
 ## Tests
 

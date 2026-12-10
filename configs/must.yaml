@@ -11,6 +11,7 @@ module:                        # Rombach et al. 2024
   positioner_pitch: 6.2
   positioners_per_side: 11     # 63 positioners: the 3 corner places hold the fiducials
   patrol_radius: 3.6
+  body_length: 610.0           # behind the plate: envelope of the EPFL prototype module (arXiv 2606.31727, Fig. 1b)
 
 paving:                        # semi-frameless groups of 4 modules
   diameter: 1184.428           # modules lie fully inside this circle

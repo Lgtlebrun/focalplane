@@ -29,6 +29,12 @@ class Module:
         Number of grid places along a side, corners included.
     patrol_radius : float
         Radius (mm) of the disc each fibre can reach around its positioner centre.
+    body_length : float, optional
+        Length (mm) of the module body behind the plate, along the module's normal; None for no body (the 3D view
+        then shows the plates only and there is no collision check).
+    body_back_side : float, optional
+        Side (mm) the body's triangle would have at its back end, before the fiducial cuts: a body wider (or
+        narrower) at the back than at the plate. None for a straight body of the module's side.
 
     Examples
     --------
@@ -41,6 +47,8 @@ class Module:
     positioner_pitch: float
     positioners_per_side: int
     patrol_radius: float
+    body_length: float | None = None
+    body_back_side: float | None = None
 
     def __post_init__(self):
         grid = (self.positioners_per_side - 1) * self.positioner_pitch
@@ -48,8 +56,10 @@ class Module:
             raise ValueError(f"the positioner grid ({self.positioners_per_side - 1} pitches of {self.positioner_pitch} "
                              f"mm = {grid:g} mm) is wider than the module side ({self.side} mm): give fewer "
                              f"positioners per side or a smaller pitch")
-        if self.patrol_radius <= 0:
-            raise ValueError(f"patrol_radius must be positive (mm), got {self.patrol_radius}")
+        for name in ("patrol_radius", "body_length", "body_back_side"):
+            value = getattr(self, name)
+            if value is not None and value <= 0:
+                raise ValueError(f"{name} must be positive (mm), got {value}")
 
     @property
     def height(self) -> float:
