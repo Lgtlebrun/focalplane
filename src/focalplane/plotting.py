@@ -18,6 +18,8 @@ ALIGNMENT_COLOURS = {
     "tangent_sphere": "#882255",
     "common_sphere": "#eda100",
 }
+SPARE_COLOURS = ("#56B4E9", "#e87ba4")  # for a repeated alignment; distinct from the 5 above (dataviz validator, all pairs)
+MARKERS = ("o", "s", "D", "^", "v", "P", "X")  # one per series, so that colour is not the only difference
 CURVATURE_COLOURS = {"along": "#CC79A7", "around": "#56B4E9"}
 
 
@@ -63,7 +65,7 @@ def save(fig, figpath) -> Path | None:
 
 
 def colours_for(alignments) -> list[str]:
-    """One colour per entry of `alignments`: the alignment's own colour, or the next free llplot colour on a repeat.
+    """One colour per entry of `alignments`: the alignment's own colour, or the next spare colour on a repeat.
 
     Parameters
     ----------
@@ -73,13 +75,21 @@ def colours_for(alignments) -> list[str]:
     Returns
     -------
     list of str
+
+    Raises
+    ------
+    ValueError
+        When more series repeat an alignment than there are spare colours.
     """
     used, out = set(), []
-    spare = (c for c in llplot.CATEGORICAL if c not in ALIGNMENT_COLOURS.values())
+    spare = iter(SPARE_COLOURS)
     for name in alignments:
         colour = ALIGNMENT_COLOURS.get(name)
         if colour is None or colour in used:
-            colour = next(spare)
+            colour = next(spare, None)
+            if colour is None:
+                raise ValueError(f"only {len(SPARE_COLOURS)} series can repeat an alignment (no distinct colour left): "
+                                 f"plot fewer focal planes")
         used.add(colour)
         out.append(colour)
     return out

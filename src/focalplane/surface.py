@@ -2,6 +2,13 @@
 
 A focal surface gives its height z(x, y) along the optical axis and the gradient of that height; normals, the mean
 radius of curvature and the plots follow from these two. All lengths in mm.
+
+Direction of z: +z points against the incoming light, from the focal surface towards the corrector, as in the
+even-asphere equation of Cai et al. (2025, eq. 1) whose MUST coefficients the configurations copy. The focal surface
+is then concave towards the light, with a positive radius, and the module bodies sit behind it, at -z. Optical-design
+programs such as Zemax put +z along the light: there the same surface has all signs flipped (for MUST,
+R = -11698.7 mm, a4 = -3.76762e-11, a6 = +5.86796e-17). A height "fibre tip - surface" > 0 means the tip is in front
+of the surface, towards the corrector.
 """
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -13,7 +20,8 @@ from scipy.optimize import least_squares
 class Surface(ABC):
     """Focal surface z(x, y), heights along the optical axis (mm).
 
-    A subclass gives `z` and `gradient`; `normal`, `mean_curvature_radius` and the plots work from them.
+    A subclass gives `z`, `gradient` and `to_dict`; `normal`, `mean_curvature_radius` and the plots work from them.
+    A new subclass is added to `SURFACES` so that configurations can name it.
     """
 
     @abstractmethod
@@ -23,6 +31,10 @@ class Surface(ABC):
     @abstractmethod
     def gradient(self, xy):
         """Slopes (..., 2) dz/dx and dz/dy of the surface at points `xy` (..., 2) in mm."""
+
+    @abstractmethod
+    def to_dict(self) -> dict:
+        """The configuration section that rebuilds the surface: its "type" (a key of `SURFACES`) and arguments."""
 
     def normal(self, xy):
         """Unit normal (..., 3) of the surface at points `xy` (..., 2) in mm, pointing towards +z."""
@@ -174,7 +186,7 @@ class Asphere(Surface):
     Parameters
     ----------
     radius : float
-        Vertex radius of curvature R (mm).
+        Vertex radius of curvature R (mm), positive when the centre of curvature is at +z (see the module notes).
     conic : float, optional
         Conic constant k.
     coefficients : sequence of float, optional
@@ -253,6 +265,11 @@ class Asphere(Surface):
         r = np.hypot(xy[..., 0], xy[..., 1])
         with np.errstate(invalid="ignore", divide="ignore"):
             return np.where(r[..., None] > 0, (self.slope(r) / r)[..., None] * xy, 0.0)
+
+    def to_dict(self) -> dict:
+        """The configuration section that rebuilds the surface (see `surface_from_dict`)."""
+        return {"type": "asphere", "radius": float(self.radius), "conic": float(self.conic),
+                "coefficients": list(self.coefficients)}
 
 
 SURFACES = {"asphere": Asphere}

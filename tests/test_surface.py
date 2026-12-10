@@ -64,3 +64,7 @@ def test_vertex_edge_radius_of_a_sphere_is_its_radius():
 def test_unknown_surface_type_raises():
     with pytest.raises(ValueError, match="surface type"):
         surface_from_dict({"type": "paraboloid", "radius": 1.0})
+
+
+def test_to_dict_rebuilds_the_asphere():
+    assert surface_from_dict(MUST_LIKE.to_dict()) == MUST_LIKE

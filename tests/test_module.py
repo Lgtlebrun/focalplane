@@ -1,8 +1,14 @@
 import numpy as np
+import pytest
 
 from focalplane.module import Module, triangle_mesh
 
 MUST_MODULE = Module(side=73.8, positioner_pitch=6.2, positioners_per_side=11, patrol_radius=3.6)
+
+
+def test_a_positioner_grid_wider_than_the_module_raises():
+    with pytest.raises(ValueError, match="wider than the module"):
+        Module(side=73.8, positioner_pitch=8.0, positioners_per_side=11, patrol_radius=3.6)
 
 
 def test_eleven_places_per_side_give_63_positioners():

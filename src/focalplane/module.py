@@ -16,7 +16,8 @@ class Module:
 
     The positioner centres lie on a triangular grid with `positioners_per_side` places along each side, spaced by
     `positioner_pitch` and centred in the module. The 3 corner places are left empty (the fiducials sit there), so
-    11 places per side give 63 positioners.
+    11 places per side give 63 positioners. The patrol discs of the outer positioners can reach a little past the
+    module edge (0.19 mm for MUST); points are only taken inside the module.
 
     Parameters
     ----------
@@ -40,6 +41,15 @@ class Module:
     positioner_pitch: float
     positioners_per_side: int
     patrol_radius: float
+
+    def __post_init__(self):
+        grid = (self.positioners_per_side - 1) * self.positioner_pitch
+        if grid > self.side:
+            raise ValueError(f"the positioner grid ({self.positioners_per_side - 1} pitches of {self.positioner_pitch} "
+                             f"mm = {grid:g} mm) is wider than the module side ({self.side} mm): give fewer "
+                             f"positioners per side or a smaller pitch")
+        if self.patrol_radius <= 0:
+            raise ValueError(f"patrol_radius must be positive (mm), got {self.patrol_radius}")
 
     @property
     def height(self) -> float:

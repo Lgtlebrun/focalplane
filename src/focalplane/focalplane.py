@@ -1,11 +1,11 @@
 """A populated focal plane, built from a configuration file, and the defocus of its fibres.
 
 The intrinsic defocus is the height of a fibre tip above the focal surface, along the optical axis, at every point
-its fibre can reach: δ(q) = plate height at q + lift of the positioner - surface height at q. It is evaluated at the
-centres of a mesh of equal triangles on each module, leaving out the corners cut by the fiducials. All lengths and
-heights in mm.
+its fibre can reach: δ(q) = plate height at q + lift of the positioner - surface height at q. δ > 0 puts the tip in
+front of the surface, towards the incoming light (+z, see `surface`). It is evaluated at the centres of a mesh of
+equal triangles on each module, leaving out the corners cut by the fiducials. All lengths and heights in mm.
 """
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
@@ -17,9 +17,12 @@ FIT_OVER = ("module", "patrol_discs")
 SECTIONS = ("surface", "module", "paving")
 
 
-@dataclass
+@dataclass(frozen=True, eq=False)
 class FocalPlane:
     """Modules populated on a focal surface, and the defocus of their fibres.
+
+    The placement is computed once, when the focal plane is made, and cannot be changed afterwards: make variants
+    with `dataclasses.replace`, which places the modules again.
 
     Parameters
     ----------
@@ -39,7 +42,23 @@ class FocalPlane:
     sphere_radius : float, optional
         Sphere radius (mm) for "tangent_sphere" and "common_sphere".
     mesh : int, optional
-        Each module is cut into mesh² equal triangles; the defocus is computed at their centres.
+        Each module is cut into mesh² equal triangles; the defocus is computed at their centres. Every patrol disc
+        must hold at least one triangle centre.
+
+    Attributes
+    ----------
+    corners : array (n, 3, 3)
+        Corners of each placed module plate (mm).
+    lift : array (n, P)
+        Height (mm, along z) of each positioner's fibre-tip plane above its module plate.
+    spheres : array (n, 4) or None
+        The sphere each module's positioners follow, centre x, y, z and radius (mm); None for flat modules.
+    points : array (T, 3)
+        Barycentric weights of the mesh triangle centres.
+    uncut : array of bool (n, T)
+        Which mesh triangles of each module lie outside the fiducial cuts.
+    pairs : tuple of 2 arrays of int
+        Positioner and point indices of every mesh triangle centre inside a patrol disc (`Module.patrol_pairs`).
 
     Examples
     --------
@@ -61,7 +80,7 @@ class FocalPlane:
     lift: np.ndarray = field(init=False, repr=False)
     spheres: np.ndarray | None = field(init=False, repr=False)
     points: np.ndarray = field(init=False, repr=False)
-    kept: np.ndarray = field(init=False, repr=False)
+    uncut: np.ndarray = field(init=False, repr=False)
     pairs: tuple = field(init=False, repr=False)
 
     def __post_init__(self):
@@ -69,15 +88,25 @@ class FocalPlane:
             raise ValueError(f"unknown alignment '{self.alignment}': choose one of {', '.join(ALIGNMENTS)}")
         if self.fit_over not in FIT_OVER:
             raise ValueError(f"unknown fit_over '{self.fit_over}': choose one of {', '.join(FIT_OVER)}")
-        self.points = triangle_mesh(self.mesh).mean(axis=1)
-        self.kept = self.module.uncut(self.points, self.paving.corner_cut)
-        self.pairs = self.module.patrol_pairs(self.points)
-        weights = self.kept.astype(float)
+        points = triangle_mesh(self.mesh).mean(axis=1)
+        pairs = self.module.patrol_pairs(points)
+        n_positioners = len(self.module.positioners)
+        empty = n_positioners - len(np.unique(pairs[0]))
+        if empty:
+            # a disc holds the centre of the mesh triangle its own centre lies in once the triangle's circumradius,
+            # side / mesh / √3, is below the patrol radius
+            enough = int(np.ceil(self.module.side / (np.sqrt(3) * self.module.patrol_radius)))
+            raise ValueError(f"mesh {self.mesh} leaves {empty} of the {n_positioners} patrol discs without a mesh "
+                             f"triangle centre: use mesh >= {enough}")
+        uncut = self.module.uncut(points, self.paving.corner_cut)
+        weights = uncut.astype(float)
         if self.fit_over == "patrol_discs":
-            weights *= np.bincount(self.pairs[1], minlength=len(self.points))
-        placed = ALIGNMENTS[self.alignment](self.paving, self.surface, self.module, self.points, weights,
-                                            self.sphere_radius)
-        self.corners, self.lift, self.spheres = placed.corners, placed.lift, placed.spheres
+            weights *= np.bincount(pairs[1], minlength=len(points))
+        placed = ALIGNMENTS[self.alignment](self.paving, self.surface, self.module, points, weights, self.sphere_radius)
+        computed = dict(points=points, uncut=uncut, pairs=pairs, corners=placed.corners, lift=placed.lift,
+                        spheres=placed.spheres)
+        for name, value in computed.items():
+            object.__setattr__(self, name, value)          # the dataclass is frozen
 
     @classmethod
     def from_dict(cls, config: dict) -> "FocalPlane":
@@ -109,10 +138,24 @@ class FocalPlane:
         with open(path) as f:
             return cls.from_dict(yaml.safe_load(f))
 
+    def to_dict(self) -> dict:
+        """The configuration that rebuilds this focal plane with `from_dict`.
+
+        Examples
+        --------
+        >>> with open("figures/focalplane.yaml", "w") as f:      # next to the figures made from `fp`
+        ...     yaml.safe_dump(fp.to_dict(), f, sort_keys=False)
+        """
+        return {"surface": self.surface.to_dict(), "module": asdict(self.module), "paving": self.paving.to_dict(),
+                "tolerance": float(self.tolerance), "alignment": self.alignment, "fit_over": self.fit_over,
+                "sphere_radius": None if self.sphere_radius is None else float(self.sphere_radius),
+                "mesh": int(self.mesh)}
+
     # geometry
 
     @property
     def n_modules(self) -> int:
+        """Number of modules on the plate."""
         return len(self.corners)
 
     @property
@@ -149,7 +192,7 @@ class FocalPlane:
     def plate_defocus(self) -> np.ndarray:
         """Plate - surface height (n, T) in mm at each mesh triangle centre; NaN in the fiducial cuts."""
         q = on_modules(self.corners, self.points)
-        return np.where(self.kept, q[..., 2] - self.surface.z(q[..., :2]), np.nan)
+        return np.where(self.uncut, q[..., 2] - self.surface.z(q[..., :2]), np.nan)
 
     def fibre_defocus(self) -> np.ndarray:
         """Fibre tip - surface height (n, pairs) in mm, for every (positioner, mesh triangle in its patrol disc).
@@ -159,7 +202,7 @@ class FocalPlane:
         positioner, point = self.pairs
         q = on_modules(self.corners, self.points[point])
         dz = q[..., 2] + self.lift[:, positioner] - self.surface.z(q[..., :2])
-        return np.where(self.kept[:, point], dz, np.nan)
+        return np.where(self.uncut[:, point], dz, np.nan)
 
     def defocus_map(self) -> np.ndarray:
         """Fibre tip - surface height (n, T) in mm at each mesh triangle, for the nearest positioner.
@@ -171,7 +214,7 @@ class FocalPlane:
         reached[self.pairs[1]] = True
         q = on_modules(self.corners, self.points)
         dz = q[..., 2] + self.lift[:, nearest] - self.surface.z(q[..., :2])
-        return np.where(self.kept & reached, dz, np.nan)
+        return np.where(self.uncut & reached, dz, np.nan)
 
     def worst_per_module(self) -> np.ndarray:
         """Largest |fibre tip - surface height| (n,) in each module, over its patrol discs (mm)."""
@@ -179,6 +222,10 @@ class FocalPlane:
 
     def summary(self) -> dict:
         """Fibre tip - surface height over all patrol discs.
+
+        Every fibre counts at every mesh triangle it can reach (`fibre_defocus`): a triangle inside two patrol discs
+        counts twice, once for each fibre. The same statistics with each reachable triangle counted once, for its
+        nearest positioner, follow from `defocus_map`.
 
         Returns
         -------
@@ -253,8 +300,11 @@ class FocalPlane:
         save(fig, figpath)
         return fig, ax
 
-    def plot_defocus(self, figpath=None, kind: str = "fibres", zoom: bool = False):
+    def plot_defocus(self, figpath=None, kind: str = "fibres", zoom: bool = False, pixel: float = 1.0):
         """Map of the defocus over the plate.
+
+        The whole plate is drawn as an image of square pixels, each with the value of the mesh triangle it falls in;
+        the zoom panel draws the mesh triangles themselves.
 
         Parameters
         ----------
@@ -265,6 +315,8 @@ class FocalPlane:
             "plate": plate - surface height over the whole module (`plate_defocus`).
         zoom : bool, optional
             Add a panel, left, on the module with the largest gap and its neighbour above or below.
+        pixel : float, optional
+            Pixel side of the whole-plate image (mm).
 
         Returns
         -------
@@ -283,26 +335,19 @@ class FocalPlane:
         else:
             raise ValueError(f"unknown kind '{kind}': choose fibres or plate")
         values = 1e3 * values
-        xy = np.einsum("tvw,mwk->mtvk", triangle_mesh(self.mesh), self.corners[..., :2])
-        shown = ~np.isnan(values)
         lim = np.nanmax(np.abs(values))
 
-        def draw(ax, modules):
-            selected = shown & np.isin(np.arange(self.n_modules), modules)[:, None]
-            cells = PolyCollection(xy[selected], array=values[selected], cmap=DIVERGING, edgecolor="face",
-                                   linewidth=0.2, rasterized=True)
-            cells.set_clim(-lim, lim)
-            ax.add_collection(cells)
-            ax.set_aspect("equal")
-            ax.set_xlabel("x (mm)")
-            ax.set_ylabel("y (mm)")
-            return cells
+        def draw_plate(ax):
+            image, extent = self._raster(values, pixel)
+            shown = ax.imshow(image, extent=extent, origin="lower", cmap=DIVERGING, vmin=-lim, vmax=lim,
+                              interpolation="antialiased", interpolation_stage="rgba")   # no speckle when shrunk
+            self._plate(ax)
+            return shown
 
         if not zoom:
             fig, ax = plt.subplots(figsize=(7, 6))
-            cells = draw(ax, np.arange(self.n_modules))
-            self._plate(ax)
-            fig.colorbar(cells, ax=ax, label=label)
+            shown = draw_plate(ax)
+            fig.colorbar(shown, ax=ax, label=label)
             save(fig, figpath)
             return fig, ax
 
@@ -317,17 +362,24 @@ class FocalPlane:
         aspect = (hi - lo)[1] / (hi - lo)[0]
         fig, (ax_zoom, ax) = plt.subplots(1, 2, figsize=(4.6 * (1 + 1 / aspect) + 2.4, 5.6),
                                           width_ratios=[1 / aspect, 1])
-        cells = draw(ax, np.arange(self.n_modules))
-        draw(ax_zoom, in_box)
+        shown = draw_plate(ax)
+        xy = np.einsum("tvw,mwk->mtvk", triangle_mesh(self.mesh), self.corners[in_box, :, :2])
+        drawn = ~np.isnan(values[in_box])
+        cells = PolyCollection(xy[drawn], array=values[in_box][drawn], cmap=DIVERGING, edgecolor="face", linewidth=0.2,
+                               rasterized=True)
+        cells.set_clim(-lim, lim)
+        ax_zoom.add_collection(cells)
+        ax_zoom.set_aspect("equal")
+        ax_zoom.set_xlabel("x (mm)")
+        ax_zoom.set_ylabel("y (mm)")
         if kind == "fibres":
             ax_zoom.plot(*self.positioners[in_box][..., :2].reshape(-1, 2).T, "o", color="k", markersize=1.5)
-        self._plate(ax)
         ax_zoom.set_xlim(lo[0], hi[0])
         ax_zoom.set_ylim(lo[1], hi[1])
         ax.indicate_inset([*lo, *(hi - lo)], edgecolor="k")
         for y in (lo[1], hi[1]):                    # the zoom's right corners to the box's left ones
             fig.add_artist(ConnectionPatch((hi[0], y), (lo[0], y), "data", axesA=ax_zoom, axesB=ax, color="k", alpha=0.5))
-        fig.colorbar(cells, cax=ax.inset_axes([1.04, 0, 0.04, 1]), label=label)
+        fig.colorbar(shown, cax=ax.inset_axes([1.04, 0, 0.04, 1]), label=label)
         save(fig, figpath)
         return fig, (ax_zoom, ax)
 
@@ -349,22 +401,27 @@ class FocalPlane:
         """
         import matplotlib.pyplot as plt
 
-        from .plotting import colours_for, save
+        from .plotting import MARKERS, colours_for, save
 
-        planes = {label or self.description: self, **(others or {})}
-        fig, ax = plt.subplots(figsize=(6, 4))
+        name, others = label or self.description, others or {}
+        if name in others:
+            raise ValueError(f"'{name}' labels this focal plane and one of `others`: give each a different label")
+        planes = {name: self, **others}
+        colours = colours_for([plane.alignment for plane in planes.values()])
+        rows = int(np.ceil((len(planes) + 1) / 2))                      # legend rows, below the axes
+        fig, ax = plt.subplots(figsize=(6, 3.4 + 0.25 * rows), layout="constrained")
         top = self.tolerance
-        for (name, plane), colour in zip(planes.items(), colours_for([p.alignment for p in planes.values()])):
+        for (name, plane), colour, marker in zip(planes.items(), colours, MARKERS):
             worst = plane.worst_per_module()
-            ax.plot(plane.centre_distance, 1e3 * worst, "o", color=colour, markersize=4, label=name)
+            ax.plot(plane.centre_distance, 1e3 * worst, marker, color=colour, markersize=4, linestyle="none", label=name)
             top = max(top, worst.max())
-        ax.axhline(1e3 * self.tolerance, color="0.5", linestyle="--", linewidth=1,
+        ax.axhline(1e3 * self.tolerance, color="0.5", linestyle="--", linewidth=1, marker="",
                    label=f"tolerance (±{1e3 * self.tolerance:.0f} µm)")
         ax.set_xlim(0, self.paving.diameter / 2)
-        ax.set_ylim(0, 1.6e3 * top)                                     # room for the legend above the points
+        ax.set_ylim(0, 1.1e3 * top)
         ax.set_xlabel("distance of the module centre from the plate centre (mm)")
         ax.set_ylabel("largest fibre tip - surface height gap\nwithin the patrol discs (µm)")
-        ax.legend(loc="upper left")
+        fig.legend(loc="outside lower center", ncols=2)
         save(fig, figpath)
         return fig, ax
 
@@ -398,8 +455,10 @@ class FocalPlane:
             along, around = self.surface.curvature_radii(r)
             ax.plot(r, along / 1e3, color=CURVATURE_COLOURS["along"], marker="", label="asphere, along the plate radius")
             ax.plot(r, around / 1e3, color=CURVATURE_COLOURS["around"], marker="", label="asphere, around the axis")
+        label = {"own_sphere": "best-fit sphere of each module",
+                 "common_sphere": "sphere shared by all modules"}.get(self.alignment, "sphere of each module")
         ax.plot(self.centre_distance, radii / 1e3, "o", color=ALIGNMENT_COLOURS[self.alignment], markersize=4,
-                label="sphere of each module")
+                label=label)
         ax.axhline(plate_radius / 1e3, color="k", linestyle="--", linewidth=1, label="best-fit sphere of the whole plate")
         ax.set_xlim(0, r_max)
         ax.set_ylim(0.8 * min(radii.min(), plate_radius) / 1e3, 1.5 * max(radii.max(), plate_radius) / 1e3)
@@ -420,3 +479,36 @@ class FocalPlane:
         ax.set_ylim(-r - 20, r + 20)
         ax.set_xlabel("x (mm)")
         ax.set_ylabel("y (mm)")
+
+    def _raster(self, values, pixel: float):
+        """Image of `values` (n, T) over the plate, in square pixels of side `pixel` (mm); NaN off the modules.
+
+        A pixel takes the value of the mesh triangle its centre lies in: the module is the one where the centre's
+        barycentric weights on the module's (x, y) outline are all positive, the triangle the one whose centre is
+        nearest in the module (with equal triangles, the one that holds the point).
+
+        Returns
+        -------
+        image : array (ny, nx)
+        extent : tuple
+            Left, right, bottom and top edges of the image (mm), for `imshow`.
+        """
+        from scipy.spatial import cKDTree
+
+        r = self.paving.diameter / 2
+        n = int(np.ceil(2 * r / pixel))
+        centres = -r + pixel * (np.arange(n) + 0.5)
+        image = np.full((n, n), np.nan)
+        triangle_centres = cKDTree(self.module.local(self.points))
+        outline = self.corners[..., :2]
+        for m in range(self.n_modules):
+            lo, hi = outline[m].min(axis=0), outline[m].max(axis=0)
+            rows = np.flatnonzero((centres >= lo[1]) & (centres <= hi[1]))
+            cols = np.flatnonzero((centres >= lo[0]) & (centres <= hi[0]))
+            row, col = (a.ravel() for a in np.meshgrid(rows, cols, indexing="ij"))
+            bary = np.linalg.solve(np.vstack([outline[m].T, np.ones(3)]),
+                                   np.stack([centres[col], centres[row], np.ones(len(row))])).T
+            inside = (bary >= 0).all(axis=1)
+            _, t = triangle_centres.query(self.module.local(bary[inside]))
+            image[row[inside], col[inside]] = values[m, t]
+        return image, (-r, -r + n * pixel, -r, -r + n * pixel)

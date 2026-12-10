@@ -25,7 +25,27 @@ fp = FocalPlane.from_config("configs/must.yaml")
 fp.summary()                                   # worst and rms tip - surface gap (mm), fraction within tolerance
 flat = dataclasses.replace(fp, alignment="best_height")
 fp.plot_worst_vs_radius("figures/worst", others={flat.description: flat})   # saved as figures/worst.pdf
+
+import yaml
+with open("figures/focalplane.yaml", "w") as f:   # the configuration of `fp`, next to its figures
+    yaml.safe_dump(fp.to_dict(), f, sort_keys=False)
 ```
+
+A `FocalPlane` is frozen: the modules are placed once, when it is made. Variants come from `dataclasses.replace`,
+which places them again.
+
+## Conventions
+
+- **+z points against the incoming light**, from the focal surface towards the corrector, as in the even-asphere
+  equation of Cai et al. (2025, eq. 1) whose MUST coefficients `configs/must.yaml` copies. The focal surface is
+  concave towards the light, with a positive radius; the module bodies sit behind it, at -z. Optical-design programs
+  such as Zemax put +z along the light: there the MUST surface reads R = -11698.7 mm, a4 = -3.76762e-11,
+  a6 = +5.86796e-17.
+- **Defocus** is fibre tip - surface height along z: > 0 puts the tip in front of the surface, towards the
+  corrector. A positioner's lift > 0 raises its tips towards the light.
+- **`summary()` counts every fibre at every point it reaches**: a mesh triangle inside two patrol discs counts twice.
+  The same statistics with each reachable triangle counted once, for its nearest positioner, follow from
+  `defocus_map()`.
 
 ## Modules
 

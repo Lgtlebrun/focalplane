@@ -77,3 +77,31 @@ def test_sphere_alignments_need_a_radius(small_config):
     for alignment in ("tangent_sphere", "common_sphere"):
         with pytest.raises(ValueError, match="sphere_radius"):
             dataclasses.replace(plane, alignment=alignment)
+
+
+@pytest.mark.parametrize("alignment", ["tangent_sphere", "common_sphere"])
+def test_a_negative_sphere_radius_raises(small_config, alignment):
+    with pytest.raises(ValueError, match="positive sphere_radius"):
+        FocalPlane.from_dict({**small_config, "alignment": alignment, "sphere_radius": -9000.0})
+
+
+def test_own_sphere_on_a_surface_curving_towards_minus_z_raises(small_config):
+    small_config["surface"] = {"type": "asphere", "radius": -10000.0}
+    with pytest.raises(ValueError, match="curves the other way"):
+        FocalPlane.from_dict({**small_config, "alignment": "own_sphere"})
+
+
+def test_without_gaps_the_fiducials_cut_each_corner_by_the_hexagon_apothem():
+    paving = semi_frameless(MUST_MODULE, diameter=600.0, inner_gap=0.0, group_gap=0.0, fiducial_side=12.0)
+    assert np.allclose(paving.corner_cut, np.sqrt(3) / 2 * 12.0)
+
+
+def test_tangent_sphere_touches_each_module_at_its_centre(small_config):
+    plane = FocalPlane.from_dict({**small_config, "alignment": "tangent_sphere", "sphere_radius": 9000.0})
+    assert np.allclose(plane.spheres[:, :3] - plane.centres, 9000.0 * plane.normals)
+
+
+def test_best_height_on_the_patrol_discs_weights_each_triangle_by_its_discs(small_config):
+    plane = FocalPlane.from_dict({**small_config, "alignment": "best_height", "fit_over": "patrol_discs"})
+    discs = np.bincount(plane.pairs[1], minlength=len(plane.points))
+    assert np.allclose((np.nan_to_num(plane.plate_defocus()) * discs).sum(axis=1), 0, atol=1e-12)

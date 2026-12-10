@@ -6,9 +6,9 @@ positioners. All lengths and heights in mm, heights along the optical axis z.
 
 A positioner's *lift* is the height (along z) of its fibre-tip plane above the module plate: the fibre tip, reaching
 a point q of the patrol disc, sits at the plate height at q plus the lift. The tips move in a plane parallel to the
-module.
+module. A positive lift raises the tips towards the incoming light (+z, see `surface`).
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -19,14 +19,20 @@ EZ = np.array([0.0, 0.0, 1.0])
 CENTRES = ("vertex", "module")
 
 
-@dataclass
+@dataclass(frozen=True, eq=False)
 class Paving:
     """Modules laid out in the plane of the plate (x, y), before they follow the focal surface.
+
+    Made by `semi_frameless`; it keeps that function's arguments, so that it can be written back to a configuration.
 
     Parameters
     ----------
     diameter : float
         Diameter of the plate (mm); every module lies fully inside it.
+    inner_gap, group_gap, fiducial_side : float
+        Gap inside a group of 4 modules, gap between groups and side of the fiducial hexagons (mm).
+    centre : {"vertex", "module"}
+        What sits at the plate centre.
     vertices : array (n, 3, 2)
         Corners of each module (mm).
     fiducials : array (n_fid, 2)
@@ -36,9 +42,18 @@ class Paving:
     """
 
     diameter: float
-    vertices: np.ndarray
-    fiducials: np.ndarray
-    corner_cut: np.ndarray
+    inner_gap: float
+    group_gap: float
+    fiducial_side: float
+    centre: str
+    vertices: np.ndarray = field(repr=False)
+    fiducials: np.ndarray = field(repr=False)
+    corner_cut: np.ndarray = field(repr=False)
+
+    def to_dict(self) -> dict:
+        """The arguments of `semi_frameless` that rebuild the paving, apart from the module."""
+        return {"diameter": float(self.diameter), "inner_gap": float(self.inner_gap),
+                "group_gap": float(self.group_gap), "fiducial_side": float(self.fiducial_side), "centre": self.centre}
 
     @property
     def centres(self) -> np.ndarray:
@@ -108,7 +123,8 @@ def semi_frameless(module: Module, diameter: float, inner_gap: float, group_gap:
     inward = vertices.mean(axis=1, keepdims=True) - vertices
     inward /= np.linalg.norm(inward, axis=-1, keepdims=True)
     corner_cut = np.sqrt(3) * fiducial_side / 2 - ((vertices - fiducial_of_corner) * inward).sum(-1)
-    return Paving(diameter, vertices, fiducials, corner_cut)
+    return Paving(diameter=diameter, inner_gap=inner_gap, group_gap=group_gap, fiducial_side=fiducial_side,
+                  centre=centre, vertices=vertices, fiducials=fiducials, corner_cut=corner_cut)
 
 
 def tangent_corners(vertices, surface: Surface) -> np.ndarray:
@@ -202,11 +218,19 @@ def own_sphere(paving: Paving, surface: Surface, module: Module, points, weights
     """Flat modules tangent at their centre; each positioner at the height of its module's best-fit sphere.
 
     The sphere of a module (centre and radius free) minimises the weighted sum of (sphere - surface)² over the
-    points; the fit starts from the surface's mean radius of curvature at the module centre.
+    points; the fit starts from the surface's mean radius of curvature at the module centre, which must be positive
+    (centre of curvature at +z).
     """
     corners = tangent_corners(paving.vertices, surface)
     centre, normal = corners.mean(axis=1), normals(corners)
-    start = surface.mean_curvature_radius(centre[:, :2])
+    with np.errstate(divide="ignore"):
+        start = surface.mean_curvature_radius(centre[:, :2])
+    bad = np.flatnonzero(~np.isfinite(start) | (start <= 0))
+    if len(bad):
+        m = bad[0]
+        raise ValueError(f"own_sphere fits spheres with their centre at +z, but the surface is flat or curves the other "
+                         f"way at {len(bad)} module centres, e.g. module {m}, {np.hypot(*centre[m, :2]):.0f} mm from "
+                         f"the axis (mean radius of curvature {start[m]:.4g} mm)")
     q = on_modules(corners, points)
     z = surface.z(q[..., :2])
     spheres = np.array([fit_sphere(q[m, w > 0, :2], z[m, w > 0], np.r_[centre[m] + start[m] * normal[m], start[m]],
@@ -266,4 +290,7 @@ def _weighted_mean(values, weights, axis=-1):
 def _need_radius(sphere_radius, alignment: str) -> float:
     if sphere_radius is None:
         raise ValueError(f"alignment '{alignment}' needs sphere_radius (mm)")
+    if sphere_radius <= 0:
+        raise ValueError(f"alignment '{alignment}' needs a positive sphere_radius (mm), centre of curvature at +z like "
+                         f"the focal surface; got {sphere_radius}")
     return float(sphere_radius)
