@@ -2,6 +2,9 @@ import dataclasses
 import json
 import re
 from pathlib import Path
+from threading import Thread
+from urllib.error import HTTPError
+from urllib.request import urlopen
 
 import numpy as np
 import pytest
@@ -10,6 +13,7 @@ from scipy.optimize import minimize
 from scipy.spatial.transform import Rotation
 
 from focalplane import FocalPlane, Module
+from focalplane.cli import main, server
 from focalplane.scene import bodies, clearance, fiducial_hexagons, outlines
 from focalplane.surface import sphere_z
 
@@ -112,6 +116,27 @@ def test_on_its_own_sphere_a_fibre_at_its_positioner_centre_sits_on_that_sphere(
     p = small_plane.positioners
     expected = sphere_z(p[..., :2], small_plane.spheres[:, None]) - small_plane.surface.z(p[..., :2])
     assert np.allclose(small_plane.defocus_at(small_plane.module.positioners), expected, atol=1e-12)
+
+
+def test_view_command_writes_the_viewer_with_the_alignment_asked_and_serves_it(small_config, tmp_path, monkeypatch):
+    config = tmp_path / "small.yaml"
+    config.write_text(yaml.safe_dump(small_config))
+    monkeypatch.chdir(tmp_path)
+    main([str(config), "--alignment", "best_height", "--no-serve"])
+    path = tmp_path / "figures" / "small_best_height.html"
+    data = json.loads(re.search(r"const DATA = (.*?);</script>", path.read_text(), flags=re.S).group(1))
+    assert data["description"] == FocalPlane.from_dict({**small_config, "alignment": "best_height"}).description
+
+    httpd = server(path, 0)
+    Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{httpd.server_port}"
+        assert urlopen(url + "/").read() == path.read_bytes()
+        with pytest.raises(HTTPError):
+            urlopen(url + "/favicon.ico")
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
 
 
 def test_view_writes_one_html_file_with_the_data_and_three_js(small_config, tmp_path):

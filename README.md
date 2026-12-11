@@ -64,10 +64,23 @@ which places them again.
 - `focalplane`: `FocalPlane`, built from a configuration; defocus maps, summaries and plots.
 - `scene`: the 3D geometry (plate outlines with cut corners, module bodies, fiducials), the clearance between
   neighbouring bodies and the HTML viewer.
+- `cli`: the `focalplane-view` command.
 
 Every plot method takes an optional `figpath` (saved as PDF when the path has no suffix) and returns the figure.
 
 ## 3D viewer and collisions
+
+From the shell, after `pip install -e .`:
+
+```bash
+focalplane-view configs/must.yaml                              # writes figures/must.html and opens it
+focalplane-view configs/must.yaml --alignment common_sphere    # figures/must_common_sphere.html
+```
+
+The command serves the page at http://127.0.0.1:8766/ (another free port when 8766 is taken) until Ctrl-C. In a VS
+Code terminal, also on a remote machine, the page opens in the local browser by itself; over plain ssh, run
+`ssh -L 8766:localhost:8766 HOST` and open the printed address. `--no-serve` only writes the file, which opens
+offline in any browser; `focalplane-view -h` lists the options. From Python:
 
 ```python
 fp.view("figures/must")                 # figures/must.html, one file of ~3 MB

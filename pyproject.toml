@@ -16,6 +16,9 @@ dependencies = [
     "llplot @ git+https://github.com/Lgtlebrun/llplot@v0.1.0",
 ]
 
+[project.scripts]
+focalplane-view = "focalplane.cli:main"
+
 [project.optional-dependencies]
 dev = ["pytest"]
 
