@@ -12,7 +12,7 @@ from importlib.resources import files
 import numpy as np
 
 from .module import triangle_mesh
-from .populate import _rotation_to, on_modules
+from .populate import ALIGNMENTS, _rotation_to, on_modules
 from .surface import Surface
 
 THREE_JS = "three.min.js"           # three.js and its OrbitControls, made by tools/build_three.sh
@@ -169,7 +169,7 @@ def _module_bodies(fp) -> np.ndarray:
 
 
 def scene_data(fp, mesh: int = 24) -> dict:
-    """Everything the viewer draws, as plain lists (mm, and µm for heights against the surface).
+    """Everything the viewer draws and prints, as plain lists (mm, and µm for heights against the surface).
 
     Parameters
     ----------
@@ -183,6 +183,8 @@ def scene_data(fp, mesh: int = 24) -> dict:
     """
     import llplot
 
+    from .focalplane import NEED_RADIUS, describe
+
     module, r = fp.module, fp.paving.diameter / 2
     bary = triangle_mesh(mesh)
     defocus = 1e3 * fp.defocus_at(bary.mean(axis=1))
@@ -192,6 +194,14 @@ def scene_data(fp, mesh: int = 24) -> dict:
     grid = np.stack([radius * np.cos(angle), radius * np.sin(angle)], axis=-1)
     data = {
         "description": fp.description,
+        "alignment": fp.alignment,
+        "strategy": fp.strategy,
+        "alignments": {name: describe(name, fp.sphere_radius, fp.fit_over) for name in ALIGNMENTS},
+        "unavailable": [name for name in NEED_RADIUS if fp.sphere_radius is None],
+        "surface_type": fp.surface.to_dict()["type"],
+        "sphere_radius": fp.sphere_radius,
+        "shift_surface": _rounded(1e3 * fp.shift_from_surface, 2),
+        "shift_sphere": None if fp.sphere_radius is None else _rounded(1e3 * fp.shift_from_sphere, 2),
         "diameter": fp.paving.diameter,
         "tolerance": 1e3 * fp.tolerance,
         "plates": _rounded(outlines(fp.corners, fp.paving.corner_cut, module.height), 3),
@@ -221,8 +231,8 @@ def scene_data(fp, mesh: int = 24) -> dict:
 
 
 def _rounded(values, decimals: int) -> list:
-    """`values` rounded, as nested lists, with None for NaN."""
-    values = np.round(np.asarray(values, dtype=float), decimals)
+    """`values` rounded, as nested lists, with None for NaN (and 0 for -0)."""
+    values = np.round(np.asarray(values, dtype=float), decimals) + 0.0
     if not np.isnan(values).any():
         return values.tolist()
     out = values.astype(object)
@@ -230,12 +240,17 @@ def _rounded(values, decimals: int) -> list:
     return out.tolist()
 
 
+def scene_json(fp, mesh: int = 24) -> str:
+    """`scene_data` as compact JSON, safe to inline in a <script> element."""
+    return json.dumps(scene_data(fp, mesh), separators=(",", ":")).replace("</", "<\\/")
+
+
 def write_viewer(fp, path, mesh: int = 24):
     """Write the viewer of `fp` as one HTML file holding three.js, the data and the viewer script (see `FocalPlane.view`)."""
     from .plotting import figure_path
 
     path = figure_path(path, ".html")
-    data = json.dumps(scene_data(fp, mesh), separators=(",", ":")).replace("</", "<\\/")
+    data = scene_json(fp, mesh)
     package = files("focalplane")
     html = package.joinpath(TEMPLATE).read_text(encoding="utf-8")
     html = html.replace("__FOCALPLANE_DATA__", data).replace("__THREE_JS__", package.joinpath(THREE_JS).read_text(

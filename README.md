@@ -79,8 +79,10 @@ focalplane-view configs/must.yaml --alignment common_sphere    # figures/must_co
 
 The command serves the page at http://127.0.0.1:8766/ (another free port when 8766 is taken) until Ctrl-C. In a VS
 Code terminal, also on a remote machine, the page opens in the local browser by itself; over plain ssh, run
-`ssh -L 8766:localhost:8766 HOST` and open the printed address. `--no-serve` only writes the file, which opens
-offline in any browser; `focalplane-view -h` lists the options. From Python:
+`ssh -L 8766:localhost:8766 HOST` and open the printed address. While it is served, the "Populate strategy" list
+places the modules again with another alignment (about 2 s, 9 s for `own_sphere`, then kept). `--no-serve` only
+writes the file, which opens offline in any browser, with the list disabled; `focalplane-view -h` lists the options.
+From Python:
 
 ```python
 fp.view("figures/must")                 # figures/must.html, one file of ~3 MB
@@ -93,13 +95,18 @@ from the separating-axis test: it is the true distance when the nearest features
 side), a lower bound otherwise, and minus the overlap depth when two bodies overlap.
 
 The HTML file holds three.js, the data and the viewer: it opens offline in any browser (in VSCode: right-click,
-Download, then open it). Drag to rotate, right-drag to pan, scroll to zoom; checkboxes show the plates, bodies,
-positioners (patrol discs), fiducials, focal surface, colliding bodies in red and the fibre tip - surface height;
-a cut hides the modules beyond a plane x or y = const; clicking a module shows its numbers. The address sets the
-starting state, e.g. `must.html#view=back&defocus=1&cut=x&at=0`, or `#module=12&zoom=10` for a close view of
-module 12 (keys: `view` front/back/side/oblique, the checkbox names `plates`, `bodies`, `positioners`,
-`fiducials`, `surface`, `collisions`, `defocus`, `orthographic` with 0 or 1, `cut` x/y, `at` in mm, `flip`,
-`module`, `zoom`).
+Download, then open it). The panel names the populate strategy in plain words. Drag to rotate, right-drag to pan,
+scroll to zoom; checkboxes show the plates, bodies, positioners (patrol discs), fiducials (amber), focal surface,
+colliding bodies in red and the fibre tip - surface height; a cut hides the modules beyond a plane x or y = const.
+Clicking a module turns its plate and body green, draws its edges through the neighbouring bodies and shows its
+numbers, among them two shifts of the plate centre along z (+ towards the light): from the focal surface
+(`FocalPlane.shift_from_surface`) and, when the configuration gives `sphere_radius`, from its best-fit sphere
+(`FocalPlane.shift_from_sphere`: the sphere of that radius touching the plate at its centre, at its least-squares
+height on the surface, as in `tangent_sphere`). The address sets the starting state, e.g.
+`must.html#view=back&defocus=1&cut=x&at=0`, `#module=12&zoom=10` for a close view of module 12, or
+`#alignment=common_sphere` on a served page (keys: `view` front/back/side/oblique, the checkbox names `plates`,
+`bodies`, `positioners`, `fiducials`, `surface`, `collisions`, `defocus`, `orthographic` with 0 or 1, `cut` x/y,
+`at` in mm, `flip`, `module`, `zoom`, `alignment`).
 
 The bundled three.js (`src/focalplane/three.min.js`, MIT licence) is made by `tools/build_three.sh VERSION`.
 

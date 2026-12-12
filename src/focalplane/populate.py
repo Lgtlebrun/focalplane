@@ -240,17 +240,51 @@ def own_sphere(paving: Paving, surface: Surface, module: Module, points, weights
     return Alignment(corners, sphere_z(p[..., :2], spheres[:, None]) - p[..., 2], spheres)
 
 
+def tangent_spheres(corners, radius: float) -> np.ndarray:
+    """Spheres (n, 4) of radius `radius` (mm) touching each flat module (corners (n, 3, 3)) at its centre.
+
+    Each sphere's centre lies on the module normal, towards +z: centre x, y, z and radius (mm).
+    """
+    corners = np.asarray(corners, dtype=float)
+    return np.column_stack([corners.mean(axis=1) + radius * normals(corners), np.full(len(corners), radius)])
+
+
+def sphere_shift(spheres, corners, surface: Surface, points, weights) -> np.ndarray:
+    """Shift (n,) along z that brings each module's sphere to its least-squares height on `surface` (mm).
+
+    Minus the weighted mean of (sphere - surface) over the points of the module: the shift that minimises the
+    weighted sum of (sphere - surface)².
+
+    Parameters
+    ----------
+    spheres : array (n, 4)
+        One sphere per module: centre x, y, z and radius (mm).
+    corners : array (n, 3, 3)
+        Corners of the modules (mm).
+    surface : Surface
+    points : array (T, 3)
+        Barycentric weights of the points.
+    weights : array (n, T)
+        How much each point counts.
+
+    Returns
+    -------
+    array (n,)
+    """
+    q = on_modules(corners, points)
+    return -_weighted_mean(sphere_z(q[..., :2], np.asarray(spheres)[:, None]) - surface.z(q[..., :2]), weights)
+
+
 def tangent_sphere(paving: Paving, surface: Surface, module: Module, points, weights, sphere_radius=None) -> Alignment:
     """Flat modules tangent at their centre; positioners on a sphere of radius `sphere_radius` tangent to the module.
 
     The sphere touches the module plate at its centre. Module and sphere are then moved together along z to the
-    height that minimises the weighted sum of (sphere - surface)² over the points.
+    height that minimises the weighted sum of (sphere - surface)² over the points (`sphere_shift`).
     """
     radius = _need_radius(sphere_radius, "tangent_sphere")
     corners = tangent_corners(paving.vertices, surface)
-    spheres = np.column_stack([corners.mean(axis=1) + radius * normals(corners), np.full(len(corners), radius)])
-    q = on_modules(corners, points)
-    shift = -_weighted_mean(sphere_z(q[..., :2], spheres[:, None]) - surface.z(q[..., :2]), weights)
+    spheres = tangent_spheres(corners, radius)
+    shift = sphere_shift(spheres, corners, surface, points, weights)
     p = on_modules(corners, module.positioners)
     lift = sphere_z(p[..., :2], spheres[:, None]) - p[..., 2]
     spheres[:, 2] += shift

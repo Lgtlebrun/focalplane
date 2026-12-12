@@ -12,9 +12,10 @@ import yaml
 from scipy.optimize import minimize
 from scipy.spatial.transform import Rotation
 
-from focalplane import FocalPlane, Module
+from focalplane import ALIGNMENTS, FocalPlane, Module
 from focalplane.cli import main, server
-from focalplane.scene import bodies, clearance, fiducial_hexagons, outlines
+from focalplane.focalplane import describe
+from focalplane.scene import bodies, clearance, fiducial_hexagons, outlines, scene_data
 from focalplane.surface import sphere_z
 
 MUST_CONFIG = Path(__file__).parents[1] / "configs" / "must.yaml"
@@ -116,6 +117,64 @@ def test_on_its_own_sphere_a_fibre_at_its_positioner_centre_sits_on_that_sphere(
     p = small_plane.positioners
     expected = sphere_z(p[..., :2], small_plane.spheres[:, None]) - small_plane.surface.z(p[..., :2])
     assert np.allclose(small_plane.defocus_at(small_plane.module.positioners), expected, atol=1e-12)
+
+
+@pytest.fixture
+def small_with_radius(small_config):
+    """The small focal plane with a sphere radius, flat tangent modules."""
+    return {**small_config, "alignment": "tangent", "sphere_radius": 9000.0}
+
+
+def test_every_alignment_has_a_description_and_a_strategy(small_with_radius):
+    plane = FocalPlane.from_dict(small_with_radius)
+    for name in ALIGNMENTS:
+        placed = dataclasses.replace(plane, alignment=name)
+        modules, positioners = placed.strategy
+        assert placed.description == describe(name, 9000.0) and modules.startswith("Modules: ")
+        assert positioners.startswith("Positioners: ")
+    assert describe("common_sphere", 9000.0) == "positioners on one 9.00 m sphere"
+    assert describe("common_sphere") == "positioners on one sphere"
+
+
+def test_shifts_from_the_surface_follow_the_alignment(small_with_radius):
+    tangent = FocalPlane.from_dict(small_with_radius)
+    best = dataclasses.replace(tangent, alignment="best_height")
+    assert np.allclose(tangent.shift_from_surface, 0, atol=1e-12)
+    assert np.allclose(best.shift_from_surface, (best.corners - tangent.corners)[..., 2].mean(axis=1))
+
+
+def test_the_shift_from_the_best_fit_sphere_is_the_tangent_sphere_shift(small_with_radius):
+    tangent = FocalPlane.from_dict(small_with_radius)
+    on_sphere = dataclasses.replace(tangent, alignment="tangent_sphere")
+    assert np.allclose(on_sphere.shift_from_sphere, 0, atol=1e-9)
+    assert np.allclose(tangent.shift_from_sphere, -on_sphere.shift_from_surface, atol=1e-9)
+    assert np.ptp(on_sphere.shift_from_surface) > 1e-4                      # the check is not between zeros
+
+
+def test_without_a_sphere_radius_there_is_no_sphere_shift_and_no_sphere_alignment(small_plane):
+    with pytest.raises(ValueError, match="sphere_radius"):
+        small_plane.shift_from_sphere
+    data = scene_data(small_plane, mesh=4)
+    assert data["shift_sphere"] is None and data["unavailable"] == ["tangent_sphere", "common_sphere"]
+    assert data["alignment"] == "own_sphere" and list(data["alignments"]) == list(ALIGNMENTS)
+
+
+def test_the_server_places_the_modules_again_for_another_alignment(small_plane, tmp_path):
+    path = small_plane.view(tmp_path / "viewer", mesh=4)
+    httpd = server(path, 0, small_plane, mesh=4)
+    Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{httpd.server_port}"
+        assert urlopen(url + "/").read() == path.read_bytes()
+        data = json.loads(urlopen(url + "/scene?alignment=best_height").read())
+        assert data["alignment"] == "best_height" and data["description"] == describe("best_height")
+        for bad, reason in (("nothing", "unknown alignment"), ("common_sphere", "sphere_radius")):
+            with pytest.raises(HTTPError) as error:
+                urlopen(url + f"/scene?alignment={bad}")
+            assert error.value.code == 400 and reason in error.value.read().decode()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
 
 
 def test_view_command_writes_the_viewer_with_the_alignment_asked_and_serves_it(small_config, tmp_path, monkeypatch):

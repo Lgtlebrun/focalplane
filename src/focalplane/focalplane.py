@@ -10,11 +10,40 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 
 from .module import Module, triangle_mesh
-from .populate import ALIGNMENTS, Paving, normals, on_modules, semi_frameless
+from .populate import ALIGNMENTS, Paving, normals, on_modules, semi_frameless, sphere_shift, tangent_spheres
 from .surface import Asphere, Surface, best_fit_sphere, surface_from_dict
 
 FIT_OVER = ("module", "patrol_discs")
 SECTIONS = ("surface", "module", "paving")
+NEED_RADIUS = ("tangent_sphere", "common_sphere")
+
+
+def describe(alignment: str, sphere_radius: float | None = None, fit_over: str = "module") -> str:
+    """An alignment in plain words, for legends.
+
+    Parameters
+    ----------
+    alignment : str
+        One of `populate.ALIGNMENTS`.
+    sphere_radius : float, optional
+        Sphere radius (mm) of "tangent_sphere" and "common_sphere", given in the text.
+    fit_over : {"module", "patrol_discs"}, optional
+
+    Returns
+    -------
+    str
+    """
+    radius = "" if sphere_radius is None else f"{sphere_radius / 1e3:.2f} m "
+    text = {
+        "tangent": "flat module, tangent at its centre",
+        "best_height": "flat module, best height",
+        "own_sphere": "positioners on the module's own sphere",
+        "tangent_sphere": f"positioners on a {radius}sphere, best height",
+        "common_sphere": f"positioners on one {radius}sphere",
+    }[alignment]
+    if fit_over == "patrol_discs" and alignment != "tangent":
+        text += ", fit on the patrol discs"
+    return text
 
 
 @dataclass(frozen=True, eq=False)
@@ -57,6 +86,9 @@ class FocalPlane:
         Barycentric weights of the mesh triangle centres.
     uncut : array of bool (n, T)
         Which mesh triangles of each module lie outside the fiducial cuts.
+    weights : array (n, T)
+        How much each mesh triangle centre of each module counts in the least-squares fits of the alignment (0 in the fiducial
+        cuts; with fit_over "patrol_discs", the number of patrol discs that hold it).
     pairs : tuple of 2 arrays of int
         Positioner and point indices of every mesh triangle centre inside a patrol disc (`Module.patrol_pairs`).
 
@@ -81,6 +113,7 @@ class FocalPlane:
     spheres: np.ndarray | None = field(init=False, repr=False)
     points: np.ndarray = field(init=False, repr=False)
     uncut: np.ndarray = field(init=False, repr=False)
+    weights: np.ndarray = field(init=False, repr=False)
     pairs: tuple = field(init=False, repr=False)
 
     def __post_init__(self):
@@ -103,8 +136,8 @@ class FocalPlane:
         if self.fit_over == "patrol_discs":
             weights *= np.bincount(pairs[1], minlength=len(points))
         placed = ALIGNMENTS[self.alignment](self.paving, self.surface, self.module, points, weights, self.sphere_radius)
-        computed = dict(points=points, uncut=uncut, pairs=pairs, corners=placed.corners, lift=placed.lift,
-                        spheres=placed.spheres)
+        computed = dict(points=points, uncut=uncut, weights=weights, pairs=pairs, corners=placed.corners,
+                        lift=placed.lift, spheres=placed.spheres)
         for name, value in computed.items():
             object.__setattr__(self, name, value)          # the dataclass is frozen
 
@@ -182,6 +215,25 @@ class FocalPlane:
     def positioners(self) -> np.ndarray:
         """Positioner centres (n, P, 3) on the module plates (mm)."""
         return on_modules(self.corners, self.module.positioners)
+
+    @property
+    def shift_from_surface(self) -> np.ndarray:
+        """Height (n,) of each module plate centre above the focal surface, along z (mm)."""
+        centres = self.centres
+        return centres[:, 2] - self.surface.z(centres[:, :2])
+
+    @property
+    def shift_from_sphere(self) -> np.ndarray:
+        """Height (n,) of each module plate centre above its best-fit sphere of radius `sphere_radius`, along z (mm).
+
+        The sphere touches the plate, as placed, at its centre and is moved along z to its least-squares height on
+        the focal surface, over the same points and weights as the alignment fits: the sphere of "tangent_sphere",
+        for which the shift is 0.
+        """
+        if self.sphere_radius is None:
+            raise ValueError("the shift from the best-fit sphere needs sphere_radius (mm)")
+        spheres = tangent_spheres(self.corners, self.sphere_radius)
+        return -sphere_shift(spheres, self.corners, self.surface, self.points, self.weights)
 
     def triangles(self) -> np.ndarray:
         """Corners (n, T, 3, 3) of the mesh triangles on every module (mm)."""
@@ -296,17 +348,26 @@ class FocalPlane:
 
     @property
     def description(self) -> str:
-        """The alignment in plain words, for legends."""
-        text = {
-            "tangent": "flat module, tangent at its centre",
-            "best_height": "flat module, best height",
-            "own_sphere": "positioners on the module's own sphere",
-            "tangent_sphere": f"positioners on a {(self.sphere_radius or 0) / 1e3:.2f} m sphere, best height",
-            "common_sphere": f"positioners on one {(self.sphere_radius or 0) / 1e3:.2f} m sphere",
+        """The alignment in plain words, for legends (see `describe`)."""
+        return describe(self.alignment, self.sphere_radius, self.fit_over)
+
+    @property
+    def strategy(self) -> list[str]:
+        """How the modules and their positioners follow the surface, in two plain sentences."""
+        radius = f"{(self.sphere_radius or 0) / 1e3:.2f} m"
+        tangent = "Modules: flat, tangent to the focal surface at their centre"
+        modules, positioners = {
+            "tangent": (tangent, "in the module plate"),
+            "best_height": (tangent + ", then moved along z to their least-squares height", "in the module plate"),
+            "own_sphere": (tangent, "on each module's own best-fit sphere"),
+            "tangent_sphere": (tangent + ", then moved along z with their sphere to its least-squares height",
+                               f"on a {radius} sphere touching the module at its centre"),
+            "common_sphere": (f"Modules: flat, tangent to one {radius} sphere on the optical axis, at its least-squares "
+                              f"height", "on that sphere"),
         }[self.alignment]
         if self.fit_over == "patrol_discs" and self.alignment != "tangent":
-            text += ", fit on the patrol discs"
-        return text
+            modules += "; fits over the patrol discs"
+        return [modules + ".", f"Positioners: {positioners}; the fibre tips move parallel to the plate."]
 
     # plots
 
