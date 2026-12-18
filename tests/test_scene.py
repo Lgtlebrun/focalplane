@@ -13,7 +13,7 @@ from scipy.optimize import minimize
 from scipy.spatial.transform import Rotation
 
 from focalplane import ALIGNMENTS, FocalPlane, Module
-from focalplane.cli import main, server
+from focalplane.cli import main, server, summary_line
 from focalplane.focalplane import describe
 from focalplane.scene import bodies, clearance, fiducial_hexagons, outlines, scene_data
 from focalplane.surface import sphere_z
@@ -129,34 +129,32 @@ def test_every_alignment_has_a_description_and_a_strategy(small_with_radius):
     plane = FocalPlane.from_dict(small_with_radius)
     for name in ALIGNMENTS:
         placed = dataclasses.replace(plane, alignment=name)
-        modules, positioners = placed.strategy
+        modules, positioners, *radius = placed.strategy
         assert placed.description == describe(name, 9000.0) and modules.startswith("Modules: ")
         assert positioners.startswith("Positioners: ")
-    assert describe("common_sphere", 9000.0) == "positioners on one 9.00 m sphere"
-    assert describe("common_sphere") == "positioners on one sphere"
+        assert radius == (["Sphere radius 9000.0 mm: given in the configuration."]
+                          if name in ("fixed_radius_sphere", "axial_sphere") else [])
+    assert describe("axial_sphere", 9000.0) == "positioners on one 9.00 m sphere on the axis"
+    assert describe("axial_sphere") == "positioners on one sphere on the axis"
 
 
-def test_shifts_from_the_surface_follow_the_alignment(small_with_radius):
+def test_the_piston_follows_the_alignment(small_with_radius):
     tangent = FocalPlane.from_dict(small_with_radius)
-    best = dataclasses.replace(tangent, alignment="best_height")
-    assert np.allclose(tangent.shift_from_surface, 0, atol=1e-12)
-    assert np.allclose(best.shift_from_surface, (best.corners - tangent.corners)[..., 2].mean(axis=1))
+    flat = dataclasses.replace(tangent, alignment="flat_lsq_height")
+    assert np.allclose(tangent.piston, 0, atol=1e-12)
+    assert np.allclose(flat.piston, (flat.corners - tangent.corners)[..., 2].mean(axis=1))
+    assert np.ptp(flat.piston) > 1e-4                                         # the check is not between zeros
 
 
-def test_the_shift_from_the_best_fit_sphere_is_the_tangent_sphere_shift(small_with_radius):
-    tangent = FocalPlane.from_dict(small_with_radius)
-    on_sphere = dataclasses.replace(tangent, alignment="tangent_sphere")
-    assert np.allclose(on_sphere.shift_from_sphere, 0, atol=1e-9)
-    assert np.allclose(tangent.shift_from_sphere, -on_sphere.shift_from_surface, atol=1e-9)
-    assert np.ptp(on_sphere.shift_from_surface) > 1e-4                      # the check is not between zeros
-
-
-def test_without_a_sphere_radius_there_is_no_sphere_shift_and_no_sphere_alignment(small_plane):
-    with pytest.raises(ValueError, match="sphere_radius"):
-        small_plane.shift_from_sphere
+def test_scene_data_holds_the_summary_and_the_per_module_values_in_micrometres(small_plane):
     data = scene_data(small_plane, mesh=4)
-    assert data["shift_sphere"] is None and data["unavailable"] == ["tangent_sphere", "common_sphere"]
-    assert data["alignment"] == "own_sphere" and list(data["alignments"]) == list(ALIGNMENTS)
+    summary = small_plane.summary()
+    assert data["alignment"] == "module_sphere_fit" and list(data["alignments"]) == list(ALIGNMENTS)
+    assert data["summary"] == {"worst": round(1e3 * summary["worst"], 1), "worst_module": summary["worst_module"],
+                               "in_focus": round(100 * summary["in_focus"], 1)}
+    assert np.allclose(data["lift"], 1e3 * small_plane.lift, atol=0.005)
+    assert np.allclose(data["piston"], 1e3 * small_plane.piston, atol=0.005)
+    assert data["tolerance"] == 1e3 * small_plane.tolerance
 
 
 def test_the_server_places_the_modules_again_for_another_alignment(small_plane, tmp_path):
@@ -166,9 +164,9 @@ def test_the_server_places_the_modules_again_for_another_alignment(small_plane, 
     try:
         url = f"http://127.0.0.1:{httpd.server_port}"
         assert urlopen(url + "/").read() == path.read_bytes()
-        data = json.loads(urlopen(url + "/scene?alignment=best_height").read())
-        assert data["alignment"] == "best_height" and data["description"] == describe("best_height")
-        for bad, reason in (("nothing", "unknown alignment"), ("common_sphere", "sphere_radius")):
+        data = json.loads(urlopen(url + "/scene?alignment=flat_lsq_height").read())
+        assert data["alignment"] == "flat_lsq_height" and data["description"] == describe("flat_lsq_height")
+        for bad, reason in (("nothing", "unknown alignment"), ("best_height", "unknown alignment")):
             with pytest.raises(HTTPError) as error:
                 urlopen(url + f"/scene?alignment={bad}")
             assert error.value.code == 400 and reason in error.value.read().decode()
@@ -177,14 +175,18 @@ def test_the_server_places_the_modules_again_for_another_alignment(small_plane, 
         httpd.server_close()
 
 
-def test_view_command_writes_the_viewer_with_the_alignment_asked_and_serves_it(small_config, tmp_path, monkeypatch):
+def test_view_command_writes_the_viewer_with_the_alignment_asked_and_serves_it(small_config, tmp_path, monkeypatch,
+                                                                                capsys):
     config = tmp_path / "small.yaml"
     config.write_text(yaml.safe_dump(small_config))
     monkeypatch.chdir(tmp_path)
-    main([str(config), "--alignment", "best_height", "--no-serve"])
-    path = tmp_path / "figures" / "small_best_height.html"
+    main([str(config), "--alignment", "flat_lsq_height", "--no-serve"])
+    path = tmp_path / "figures" / "small_flat_lsq_height.html"
     data = json.loads(re.search(r"const DATA = (.*?);</script>", path.read_text(), flags=re.S).group(1))
-    assert data["description"] == FocalPlane.from_dict({**small_config, "alignment": "best_height"}).description
+    plane = FocalPlane.from_dict({**small_config, "alignment": "flat_lsq_height"})
+    assert data["description"] == plane.description
+    assert capsys.readouterr().out.splitlines()[-1] == summary_line(plane)
+    assert summary_line(plane).startswith(f"flat_lsq_height: worst defocus {1e3 * plane.summary()['worst']:.1f} µm")
 
     httpd = server(path, 0)
     Thread(target=httpd.serve_forever, daemon=True).start()

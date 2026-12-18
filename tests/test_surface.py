@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from focalplane.surface import (Asphere, best_fit_sphere, fit_sphere, sphere_z, surface_from_dict,
+from focalplane.surface import (Asphere, axial_lsq_sphere, fit_sphere, sphere_z, surface_from_dict,
                                 vertex_edge_radius)
 
 MUST_LIKE = Asphere(radius=11698.7, coefficients=(0.0, 3.76762e-11, -5.86796e-17))
@@ -51,10 +51,10 @@ def test_fit_sphere_keeps_a_fixed_radius():
     assert fit_sphere(xy, sphere_z(xy, truth), truth + [1, 1, 50, 0], radius=8000.0)[3] == 8000.0
 
 
-def test_best_fit_sphere_of_a_sphere_is_itself():
-    radius, height = best_fit_sphere(Asphere(10000.0), 500.0)
+def test_axial_lsq_sphere_of_a_sphere_is_itself():
+    radius, height = axial_lsq_sphere(Asphere(10000.0), 500.0)
     assert np.isclose(radius, 10000.0, rtol=1e-6) and abs(height) < 1e-6
-    assert np.isclose(best_fit_sphere(Asphere(10000.0), 500.0, through_vertex=True)[0], 10000.0, rtol=1e-6)
+    assert np.isclose(axial_lsq_sphere(Asphere(10000.0), 500.0, through_vertex=True)[0], 10000.0, rtol=1e-6)
 
 
 def test_vertex_edge_radius_of_a_sphere_is_its_radius():

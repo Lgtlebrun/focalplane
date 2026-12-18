@@ -7,6 +7,7 @@ import yaml
 
 from focalplane import ALIGNMENTS, FocalPlane
 from focalplane.plotting import ALIGNMENT_COLOURS, SPARE_COLOURS, colours_for, save
+from focalplane.surface import axial_lsq_sphere
 
 MUST_CONFIG = Path(__file__).parents[1] / "configs" / "must.yaml"
 
@@ -24,8 +25,35 @@ def test_a_mesh_too_coarse_for_the_patrol_discs_raises_with_the_mesh_that_works(
 
 
 def test_unknown_alignment_lists_the_valid_ones(small_config):
-    with pytest.raises(ValueError, match="own_sphere"):
+    with pytest.raises(ValueError, match="module_sphere_fit"):
         FocalPlane.from_dict({**small_config, "alignment": "spherical"})
+
+
+def test_an_old_alignment_name_warns_and_places_the_same_modules(small_config):
+    with pytest.warns(DeprecationWarning, match="axial_sphere"):
+        old = FocalPlane.from_dict({**small_config, "alignment": "common_sphere"})
+    new = FocalPlane.from_dict({**small_config, "alignment": "axial_sphere"})
+    assert old.alignment == "axial_sphere" and np.array_equal(old.corners, new.corners)
+
+
+def test_sphere_radius_fit_is_the_surface_least_squares_sphere_over_the_plate(small_plane):
+    radius, _ = axial_lsq_sphere(small_plane.surface, small_plane.paving.diameter / 2)
+    given = dataclasses.replace(small_plane, sphere_radius=9000)
+    assert small_plane.fixed_sphere_radius == radius and given.fixed_sphere_radius == 9000.0
+
+
+def test_sphere_radius_must_be_a_number_or_fit(small_config):
+    with pytest.raises(ValueError, match="'fit'"):
+        FocalPlane.from_dict({**small_config, "sphere_radius": None})
+
+
+def test_summary_counts_each_reachable_triangle_once_and_the_worst_over_every_fibre(small_plane):
+    summary = small_plane.summary()
+    reached = small_plane.defocus_map()
+    reached = np.abs(reached[~np.isnan(reached)])
+    assert summary["in_focus"] == np.mean(reached <= small_plane.tolerance)
+    assert summary["worst"] == np.nanmax(np.abs(small_plane.fibre_defocus())) >= reached.max()
+    assert summary["worst"] == small_plane.worst_per_module()[summary["worst_module"]]
 
 
 def test_unknown_fit_over_raises(small_config):
@@ -68,7 +96,7 @@ def test_every_alignment_has_a_description_and_a_colour(small_plane, alignment):
 
 
 def test_flat_modules_have_fibres_in_the_plate(small_config):
-    plane = FocalPlane.from_dict({**small_config, "alignment": "best_height"})
+    plane = FocalPlane.from_dict({**small_config, "alignment": "flat_lsq_height"})
     assert np.array_equal(plane.lift, np.zeros_like(plane.lift))
 
 
@@ -103,7 +131,7 @@ def test_save_adds_pdf_to_a_path_without_suffix(tmp_path):
 
 
 def test_a_repeated_alignment_gets_a_spare_colour():
-    assert colours_for(["best_height", "best_height"]) == [ALIGNMENT_COLOURS["best_height"], SPARE_COLOURS[0]]
+    assert colours_for(["flat_lsq_height"] * 2) == [ALIGNMENT_COLOURS["flat_lsq_height"], SPARE_COLOURS[0]]
 
 
 def test_more_repeats_than_spare_colours_raise():
@@ -117,19 +145,29 @@ def test_worst_vs_radius_refuses_two_planes_with_one_label(small_plane):
 
 
 PLOTS = {
-    "surface_3d.pdf": lambda plane, folder: plane.surface.plot_3d(130.0, folder / "surface_3d"),
-    "profile.pdf": lambda plane, folder: plane.surface.plot_profile(130.0, {"sphere": (9000.0, 0.0)},
-                                                                    folder / "profile"),
-    "tilt.gif": lambda plane, folder: plane.surface.tilt_animation(130.0, folder / "tilt", elevations=[5, 25, 45]),
+    "residuals.pdf": lambda plane, folder: plane.surface.plot_sphere_residuals(130.0, {"sphere": (9000.0, 0.0)},
+                                                                               folder / "residuals"),
     "module.pdf": lambda plane, folder: plane.module.plot(folder / "module", corner_cut=[2.0, 2.0, 2.0], mesh=4),
     "module_cut.pdf": lambda plane, folder: plane.plot_module(figpath=folder / "module_cut"),
     "layout.pdf": lambda plane, folder: plane.plot_layout(folder / "layout"),
+    "tilt.pdf": lambda plane, folder: plane.plot_layout(folder / "tilt", np.degrees(plane.tilt),
+                                                        "module tilt from the optical axis (deg)"),
     "defocus.pdf": lambda plane, folder: plane.plot_defocus(folder / "defocus", zoom=True),
-    "plate.pdf": lambda plane, folder: plane.plot_defocus(folder / "plate", kind="plate"),
+    "plate.pdf": lambda plane, folder: plane.plot_defocus(folder / "plate", kind="plate", vmax=100.0),
     "worst.pdf": lambda plane, folder: plane.plot_worst_vs_radius(
-        folder / "worst", others={"flat": dataclasses.replace(plane, alignment="best_height")}),
+        folder / "worst", others={"flat": dataclasses.replace(plane, alignment="flat_lsq_height")}),
     "radii.pdf": lambda plane, folder: plane.plot_sphere_radii(folder / "radii"),
 }
+
+
+def test_layout_values_need_a_label(small_plane):
+    with pytest.raises(ValueError, match="label"):
+        small_plane.plot_layout(values=small_plane.tilt)
+
+
+def test_sphere_radii_need_a_sphere_per_module(small_plane):
+    with pytest.raises(ValueError, match="module_sphere_fit"):
+        dataclasses.replace(small_plane, alignment="axial_sphere").plot_sphere_radii()
 
 
 @pytest.mark.parametrize("name", PLOTS)

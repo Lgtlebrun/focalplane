@@ -10,13 +10,12 @@ from matplotlib.colors import LinearSegmentedColormap
 
 SEQUENTIAL = LinearSegmentedColormap.from_list("focalplane_seq", llplot.SEQUENTIAL)
 DIVERGING = LinearSegmentedColormap.from_list("focalplane_div", llplot.DIVERGING)
-SURFACE_COLOUR = "#2171b5"
 ALIGNMENT_COLOURS = {
     "tangent": "#2171b5",
-    "best_height": "#D55E00",
-    "own_sphere": "#009E73",
-    "tangent_sphere": "#882255",
-    "common_sphere": "#eda100",
+    "flat_lsq_height": "#D55E00",
+    "module_sphere_fit": "#009E73",
+    "fixed_radius_sphere": "#882255",
+    "axial_sphere": "#eda100",
 }
 SPARE_COLOURS = ("#56B4E9", "#e87ba4")  # for a repeated alignment; distinct from the 5 above (dataviz validator, all pairs)
 MARKERS = ("o", "s", "D", "^", "v", "P", "X")  # one per series, so that colour is not the only difference

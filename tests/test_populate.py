@@ -1,5 +1,3 @@
-import dataclasses
-
 import numpy as np
 import pytest
 
@@ -49,46 +47,46 @@ def test_placed_modules_are_tangent_to_the_surface_at_their_centre():
     assert np.allclose(normals(corners), surface.normal(centre[:, :2]))
 
 
-def test_common_sphere_on_the_same_sphere_leaves_only_the_tip_plane_error(small_config):
+def test_axial_sphere_on_the_same_sphere_leaves_only_the_tip_plane_error(small_config):
     # positioners sit on the sphere; their tip plane, parallel to the module, is tilted by |p - c| / R against the
     # sphere at a positioner p distant |p - c| from the module centre, and misses its sag ρ² / 2R
     radius = small_config["surface"]["radius"]
     small_config["surface"] = {"type": "asphere", "radius": radius}
-    plane = FocalPlane.from_dict({**small_config, "alignment": "common_sphere", "sphere_radius": radius})
+    plane = FocalPlane.from_dict({**small_config, "alignment": "axial_sphere", "sphere_radius": radius})
     patrol = small_config["module"]["patrol_radius"]
     offset = np.linalg.norm(plane.module.local(plane.module.positioners), axis=-1).max()
     assert abs(plane.spheres[0, 2] - radius) < 1e-9
     assert np.nanmax(np.abs(plane.fibre_defocus())) <= (offset * patrol + patrol**2 / 2) / radius
 
 
-def test_own_sphere_on_a_sphere_finds_that_sphere(small_config):
+def test_module_sphere_fit_on_a_sphere_finds_that_sphere(small_config):
     small_config["surface"] = {"type": "asphere", "radius": 10000.0}
-    plane = FocalPlane.from_dict({**small_config, "alignment": "own_sphere"})
+    plane = FocalPlane.from_dict({**small_config, "alignment": "module_sphere_fit"})
     assert np.allclose(plane.spheres[:, 3], 10000.0, rtol=1e-6)
 
 
-def test_best_height_leaves_no_mean_plate_defocus(small_config):
-    plane = FocalPlane.from_dict({**small_config, "alignment": "best_height"})
+def test_flat_lsq_height_leaves_no_mean_plate_defocus(small_config):
+    plane = FocalPlane.from_dict({**small_config, "alignment": "flat_lsq_height"})
     assert np.allclose(np.nanmean(plane.plate_defocus(), axis=1), 0, atol=1e-12)
 
 
-def test_sphere_alignments_need_a_radius(small_config):
-    plane = FocalPlane.from_dict(small_config)
-    for alignment in ("tangent_sphere", "common_sphere"):
-        with pytest.raises(ValueError, match="sphere_radius"):
-            dataclasses.replace(plane, alignment=alignment)
+def test_on_a_sphere_the_fitted_axial_sphere_is_the_surface(small_config):
+    small_config["surface"] = {"type": "asphere", "radius": 10000.0}
+    plane = FocalPlane.from_dict({**small_config, "alignment": "axial_sphere"})
+    assert np.isclose(plane.fixed_sphere_radius, 10000.0, rtol=1e-6)
+    assert np.allclose(plane.piston, 0, atol=1e-9)
 
 
-@pytest.mark.parametrize("alignment", ["tangent_sphere", "common_sphere"])
+@pytest.mark.parametrize("alignment", ["fixed_radius_sphere", "axial_sphere"])
 def test_a_negative_sphere_radius_raises(small_config, alignment):
     with pytest.raises(ValueError, match="positive sphere_radius"):
         FocalPlane.from_dict({**small_config, "alignment": alignment, "sphere_radius": -9000.0})
 
 
-def test_own_sphere_on_a_surface_curving_towards_minus_z_raises(small_config):
+def test_module_sphere_fit_on_a_surface_curving_towards_minus_z_raises(small_config):
     small_config["surface"] = {"type": "asphere", "radius": -10000.0}
     with pytest.raises(ValueError, match="curves the other way"):
-        FocalPlane.from_dict({**small_config, "alignment": "own_sphere"})
+        FocalPlane.from_dict({**small_config, "alignment": "module_sphere_fit", "sphere_radius": 9000.0})
 
 
 def test_without_gaps_the_fiducials_cut_each_corner_by_the_hexagon_apothem():
@@ -96,12 +94,12 @@ def test_without_gaps_the_fiducials_cut_each_corner_by_the_hexagon_apothem():
     assert np.allclose(paving.corner_cut, np.sqrt(3) / 2 * 12.0)
 
 
-def test_tangent_sphere_touches_each_module_at_its_centre(small_config):
-    plane = FocalPlane.from_dict({**small_config, "alignment": "tangent_sphere", "sphere_radius": 9000.0})
+def test_fixed_radius_sphere_touches_each_module_at_its_centre(small_config):
+    plane = FocalPlane.from_dict({**small_config, "alignment": "fixed_radius_sphere", "sphere_radius": 9000.0})
     assert np.allclose(plane.spheres[:, :3] - plane.centres, 9000.0 * plane.normals)
 
 
-def test_best_height_on_the_patrol_discs_weights_each_triangle_by_its_discs(small_config):
-    plane = FocalPlane.from_dict({**small_config, "alignment": "best_height", "fit_over": "patrol_discs"})
+def test_flat_lsq_height_on_the_patrol_discs_weights_each_triangle_by_its_discs(small_config):
+    plane = FocalPlane.from_dict({**small_config, "alignment": "flat_lsq_height", "fit_over": "patrol_discs"})
     discs = np.bincount(plane.pairs[1], minlength=len(plane.points))
     assert np.allclose((np.nan_to_num(plane.plate_defocus()) * discs).sum(axis=1), 0, atol=1e-12)

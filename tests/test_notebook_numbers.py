@@ -2,6 +2,8 @@
 
 The notebook kept each module's (x, y) corners from the paving, the package keeps its true side in 3D: two values
 differ in their last printed digit (0.1 µm on a gap, 9 mm on a sphere radius) and are pinned to the package's own.
+The notebook used a sphere radius of 10477.594 mm and counted every fibre at every point it reaches; the tests do the
+same where they compare with it.
 """
 import dataclasses
 from pathlib import Path
@@ -31,29 +33,32 @@ def raised(plane, tangent):
     return shift.min(), shift.max()
 
 
+NOTEBOOK_RADIUS = 10477.594
+
+
 @pytest.fixture(scope="module")
-def own_sphere():
+def module_sphere_fit():
     return FocalPlane.from_config(CONFIG)
 
 
 @pytest.fixture(scope="module")
-def tangent(own_sphere):
-    return dataclasses.replace(own_sphere, alignment="tangent")
+def tangent(module_sphere_fit):
+    return dataclasses.replace(module_sphere_fit, alignment="tangent")
 
 
 @pytest.fixture(scope="module")
-def best_height(own_sphere):
-    return dataclasses.replace(own_sphere, alignment="best_height")
+def flat(module_sphere_fit):
+    return dataclasses.replace(module_sphere_fit, alignment="flat_lsq_height")
 
 
 @pytest.fixture(scope="module")
-def best_height_discs(own_sphere):
-    return dataclasses.replace(own_sphere, alignment="best_height", fit_over="patrol_discs")
+def flat_discs(module_sphere_fit):
+    return dataclasses.replace(module_sphere_fit, alignment="flat_lsq_height", fit_over="patrol_discs")
 
 
 @pytest.fixture(scope="module")
-def common_sphere(own_sphere):
-    return dataclasses.replace(own_sphere, alignment="common_sphere")
+def axial_sphere(module_sphere_fit):
+    return dataclasses.replace(module_sphere_fit, alignment="axial_sphere", sphere_radius=NOTEBOOK_RADIUS)
 
 
 def test_372_modules_fit_the_plate_with_a_5_2_mm_margin_and_tilt_up_to_3_1_deg(tangent):
@@ -81,9 +86,9 @@ def test_tangent_modules_leave_75_um_rms_25_um_on_the_module(tangent):
     assert printed(worst, "75") and printed(rms, "25") and printed(within, "95.6")
 
 
-def test_best_height_raises_the_modules_16_to_22_um_and_leaves_54_um(tangent, best_height):
-    worst, rms, within = statistics(best_height.plate_defocus())
-    low, high = raised(best_height, tangent)
+def test_flat_lsq_height_raises_the_modules_16_to_22_um_and_leaves_54_um(tangent, flat):
+    worst, rms, within = statistics(flat.plate_defocus())
+    low, high = raised(flat, tangent)
     assert printed(low, "16") and printed(high, "22")
     assert printed(worst, "54") and printed(rms, "14") and printed(within, "100.0")
 
@@ -94,34 +99,42 @@ def test_tangent_modules_leave_66_5_um_where_the_fibres_reach(tangent):
     assert printed(rms, "24") and printed(within, "96.6")
 
 
-def test_best_height_leaves_45_um_where_the_fibres_reach(best_height):
-    worst, rms, within = statistics(best_height.defocus_map())
+def test_flat_lsq_height_leaves_45_um_where_the_fibres_reach(flat):
+    worst, rms, within = statistics(flat.defocus_map())
     assert printed(worst, "45") and printed(rms, "14") and printed(within, "100.0")
 
 
-def test_best_height_on_the_patrol_discs_raises_the_modules_15_to_20_um_and_leaves_46_um(tangent, best_height_discs):
-    worst, rms, within = statistics(best_height_discs.defocus_map())
-    low, high = raised(best_height_discs, tangent)
+def test_flat_lsq_height_on_the_patrol_discs_raises_the_modules_15_to_20_um_and_leaves_46_um(tangent, flat_discs):
+    worst, rms, within = statistics(flat_discs.defocus_map())
+    low, high = raised(flat_discs, tangent)
     assert printed(low, "15") and printed(high, "20")
     assert printed(worst, "46") and printed(rms, "14") and printed(within, "100.0")
 
 
-def test_own_spheres_of_9_34_to_12_48_m_leave_16_4_um(own_sphere):
-    summary = own_sphere.summary()
-    assert printed(own_sphere.spheres[:, 3].min() / 1e3, "9.34")
-    assert own_sphere.spheres[:, 3].max() / 1e3 == pytest.approx(12.481, abs=0.001)   # the notebook printed 12.49
-    assert printed(1e3 * summary["worst"], "16.4") and printed(1e3 * summary["rms"], "3.6")
-    assert printed(100 * summary["within"], "100.0")
+def test_module_spheres_of_9_34_to_12_48_m_leave_16_4_um(module_sphere_fit):
+    worst, rms, within = statistics(module_sphere_fit.fibre_defocus())
+    assert printed(module_sphere_fit.spheres[:, 3].min() / 1e3, "9.34")
+    assert module_sphere_fit.spheres[:, 3].max() / 1e3 == pytest.approx(12.481, abs=0.001)   # the notebook: 12.49
+    assert printed(worst, "16.4") and printed(rms, "3.6") and printed(within, "100.0")
 
 
-def test_one_common_sphere_of_10_48_m_leaves_362_um(common_sphere):
-    summary = common_sphere.summary()
-    assert printed(1e3 * (common_sphere.spheres[0, 2] - common_sphere.sphere_radius), "-0.4")
-    assert printed(1e3 * summary["worst"], "362") and printed(1e3 * summary["rms"], "168")
-    assert printed(100 * summary["within"], "14.4")
+def test_one_axial_sphere_of_10_48_m_leaves_362_um(axial_sphere):
+    worst, rms, within = statistics(axial_sphere.fibre_defocus())
+    assert printed(1e3 * (axial_sphere.spheres[0, 2] - NOTEBOOK_RADIUS), "-0.4")
+    assert printed(worst, "362") and printed(rms, "168") and printed(within, "14.4")
 
 
-def test_tangent_spheres_of_10_48_m_leave_19_5_um(own_sphere):
+def test_fixed_radius_spheres_of_10_48_m_leave_19_5_um(module_sphere_fit):
     # not printed by the notebook: the package's own value, kept from changing
-    summary = dataclasses.replace(own_sphere, alignment="tangent_sphere").summary()
-    assert printed(1e3 * summary["worst"], "19.5") and printed(1e3 * summary["rms"], "3.8")
+    plane = dataclasses.replace(module_sphere_fit, alignment="fixed_radius_sphere", sphere_radius=NOTEBOOK_RADIUS)
+    worst, rms, _ = statistics(plane.fibre_defocus())
+    assert printed(worst, "19.5") and printed(rms, "3.8")
+
+
+def test_the_surface_least_squares_sphere_of_10_11_m_halves_the_axial_sphere_rms(module_sphere_fit):
+    # not printed by the notebook: the package's own values with the configuration's sphere_radius "fit"
+    plane = dataclasses.replace(module_sphere_fit, alignment="axial_sphere")
+    summary = plane.summary()
+    assert printed(plane.fixed_sphere_radius, "10112.7")
+    assert printed(1e3 * summary["worst"], "280") and printed(1e3 * summary["rms"], "82")
+    assert printed(100 * summary["in_focus"], "39.1")

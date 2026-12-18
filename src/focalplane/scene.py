@@ -169,7 +169,7 @@ def _module_bodies(fp) -> np.ndarray:
 
 
 def scene_data(fp, mesh: int = 24) -> dict:
-    """Everything the viewer draws and prints, as plain lists (mm, and µm for heights against the surface).
+    """Everything the viewer draws and prints, as plain lists (mm, and µm for defocus, piston and lift).
 
     Parameters
     ----------
@@ -183,44 +183,41 @@ def scene_data(fp, mesh: int = 24) -> dict:
     """
     import llplot
 
-    from .focalplane import NEED_RADIUS, describe
+    from .focalplane import describe
 
-    module, r = fp.module, fp.paving.diameter / 2
+    module = fp.module
     bary = triangle_mesh(mesh)
     defocus = 1e3 * fp.defocus_at(bary.mean(axis=1))
     tips = on_modules(fp.corners, module.positioners)
     tips[..., 2] += fp.lift
-    radius, angle = np.meshgrid(np.linspace(0, r, 41), np.radians(np.arange(0, 361, 5)), indexing="ij")
-    grid = np.stack([radius * np.cos(angle), radius * np.sin(angle)], axis=-1)
+    summary = fp.summary()
     data = {
         "description": fp.description,
         "alignment": fp.alignment,
         "strategy": fp.strategy,
-        "alignments": {name: describe(name, fp.sphere_radius, fp.fit_over) for name in ALIGNMENTS},
-        "unavailable": [name for name in NEED_RADIUS if fp.sphere_radius is None],
-        "surface_type": fp.surface.to_dict()["type"],
-        "sphere_radius": fp.sphere_radius,
-        "shift_surface": _rounded(1e3 * fp.shift_from_surface, 2),
-        "shift_sphere": None if fp.sphere_radius is None else _rounded(1e3 * fp.shift_from_sphere, 2),
+        "alignments": {name: describe(name, fp.fixed_sphere_radius, fp.fit_over) for name in ALIGNMENTS},
         "diameter": fp.paving.diameter,
         "tolerance": 1e3 * fp.tolerance,
+        "summary": {"worst": round(1e3 * summary["worst"], 1), "worst_module": summary["worst_module"],
+                    "in_focus": round(100 * summary["in_focus"], 1)},
         "plates": _rounded(outlines(fp.corners, fp.paving.corner_cut, module.height), 3),
         "corners": _rounded(fp.corners, 3),
         "limits": _rounded(1 - fp.paving.corner_cut / module.height, 6),   # largest weight on each corner, as `uncut`
         "backs": None,
+        "straight_bodies": module.body_back_side is None,
         "centres": _rounded(fp.centres, 3),
         "normals": _rounded(fp.normals, 6),
         "tips": _rounded(tips, 2),
         "patrol_radius": module.patrol_radius,
         "fiducials": _rounded(fiducial_hexagons(fp.paving.fiducials, fp.paving.fiducial_side, fp.surface), 3),
-        "surface": _rounded(np.concatenate([grid, fp.surface.z(grid)[..., None]], axis=-1), 3),
         "mesh": _rounded(bary, 6),
         "defocus": _rounded(defocus, 1),
-        "limit": float(np.nanmax(np.abs(defocus))),
-        "colours": list(llplot.DIVERGING),
+        "worst": _rounded(1e3 * fp.worst_per_module(), 1),
+        "piston": _rounded(1e3 * fp.piston, 2),
+        "lift": _rounded(1e3 * fp.lift, 2),
+        "colours": {"diverging": list(llplot.DIVERGING), "sequential": list(llplot.SEQUENTIAL)},
         "distance": _rounded(fp.centre_distance, 1),
         "tilt": _rounded(np.degrees(fp.tilt), 3),
-        "worst": _rounded(1e3 * fp.worst_per_module(), 1),
         "pairs": [],
         "clearance": [],
     }

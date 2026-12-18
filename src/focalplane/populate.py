@@ -8,6 +8,7 @@ A positioner's *lift* is the height (along z) of its fibre-tip plane above the m
 a point q of the patrol disc, sits at the plate height at q plus the lift. The tips move in a plane parallel to the
 module. A positive lift raises the tips towards the incoming light (+z, see `surface`).
 """
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -17,6 +18,8 @@ from .surface import Asphere, Surface, fit_sphere, sphere_z
 
 EZ = np.array([0.0, 0.0, 1.0])
 CENTRES = ("vertex", "module")
+OLD_NAMES = {"best_height": "flat_lsq_height", "own_sphere": "module_sphere_fit",
+             "tangent_sphere": "fixed_radius_sphere", "common_sphere": "axial_sphere"}
 
 
 @dataclass(frozen=True, eq=False)
@@ -29,8 +32,11 @@ class Paving:
     ----------
     diameter : float
         Diameter of the plate (mm); every module lies fully inside it.
-    inner_gap, group_gap, fiducial_side : float
-        Gap inside a group of 4 modules, gap between groups and side of the fiducial hexagons (mm).
+    inner_gap, group_gap : float
+        Spacing between the modules of a group of 4 and between neighbouring groups (mm): the distance between
+        facing module edges, in the plane of the plate, before the modules follow the surface.
+    fiducial_side : float
+        Side of the fiducial hexagons (mm).
     centre : {"vertex", "module"}
         What sits at the plate centre.
     vertices : array (n, 3, 2)
@@ -81,9 +87,9 @@ def semi_frameless(module: Module, diameter: float, inner_gap: float, group_gap:
     diameter : float
         Diameter of the plate (mm).
     inner_gap : float
-        Gap between the modules of a group (mm).
+        Spacing between the modules of a group, edge to edge in the plane of the plate (mm).
     group_gap : float
-        Gap between neighbouring groups (mm).
+        Spacing between neighbouring groups, edge to edge in the plane of the plate (mm).
     fiducial_side : float
         Side of the fiducial hexagons (mm).
     centre : {"vertex", "module"}, optional
@@ -202,8 +208,8 @@ def tangent(paving: Paving, surface: Surface, module: Module, points, weights, s
     return Alignment(corners, np.zeros((len(corners), len(module.positioners))))
 
 
-def best_height(paving: Paving, surface: Surface, module: Module, points, weights, sphere_radius=None) -> Alignment:
-    """Flat modules tangent at their centre, then moved along z to the height that best fits the surface.
+def flat_lsq_height(paving: Paving, surface: Surface, module: Module, points, weights, sphere_radius=None) -> Alignment:
+    """Flat modules tangent at their centre, then moved along z to their least-squares height on the surface.
 
     The height minimises the weighted sum of (plate - surface)² over the points: minus the weighted mean of
     (plate - surface). The fibre tips move in the module plate.
@@ -214,8 +220,9 @@ def best_height(paving: Paving, surface: Surface, module: Module, points, weight
     return Alignment(corners + shift[:, None, None] * EZ, np.zeros((len(corners), len(module.positioners))))
 
 
-def own_sphere(paving: Paving, surface: Surface, module: Module, points, weights, sphere_radius=None) -> Alignment:
-    """Flat modules tangent at their centre; each positioner at the height of its module's best-fit sphere.
+def module_sphere_fit(paving: Paving, surface: Surface, module: Module, points, weights,
+                      sphere_radius=None) -> Alignment:
+    """Flat modules tangent at their centre; each positioner on its module's least-squares sphere.
 
     The sphere of a module (centre and radius free) minimises the weighted sum of (sphere - surface)² over the
     points; the fit starts from the surface's mean radius of curvature at the module centre, which must be positive
@@ -228,7 +235,7 @@ def own_sphere(paving: Paving, surface: Surface, module: Module, points, weights
     bad = np.flatnonzero(~np.isfinite(start) | (start <= 0))
     if len(bad):
         m = bad[0]
-        raise ValueError(f"own_sphere fits spheres with their centre at +z, but the surface is flat or curves the other "
+        raise ValueError(f"module_sphere_fit fits spheres with their centre at +z, but the surface is flat or curves the other "
                          f"way at {len(bad)} module centres, e.g. module {m}, {np.hypot(*centre[m, :2]):.0f} mm from "
                          f"the axis (mean radius of curvature {start[m]:.4g} mm)")
     q = on_modules(corners, points)
@@ -275,13 +282,14 @@ def sphere_shift(spheres, corners, surface: Surface, points, weights) -> np.ndar
     return -_weighted_mean(sphere_z(q[..., :2], np.asarray(spheres)[:, None]) - surface.z(q[..., :2]), weights)
 
 
-def tangent_sphere(paving: Paving, surface: Surface, module: Module, points, weights, sphere_radius=None) -> Alignment:
-    """Flat modules tangent at their centre; positioners on a sphere of radius `sphere_radius` tangent to the module.
+def fixed_radius_sphere(paving: Paving, surface: Surface, module: Module, points, weights,
+                        sphere_radius=None) -> Alignment:
+    """Flat modules tangent at their centre; positioners on a sphere of radius `sphere_radius` per module.
 
-    The sphere touches the module plate at its centre. Module and sphere are then moved together along z to the
+    Each module's sphere touches its plate at the centre. Module and sphere are then moved together along z to the
     height that minimises the weighted sum of (sphere - surface)² over the points (`sphere_shift`).
     """
-    radius = _need_radius(sphere_radius, "tangent_sphere")
+    radius = _need_radius(sphere_radius, "fixed_radius_sphere")
     corners = tangent_corners(paving.vertices, surface)
     spheres = tangent_spheres(corners, radius)
     shift = sphere_shift(spheres, corners, surface, points, weights)
@@ -291,13 +299,13 @@ def tangent_sphere(paving: Paving, surface: Surface, module: Module, points, wei
     return Alignment(corners + shift[:, None, None] * EZ, lift, spheres)
 
 
-def common_sphere(paving: Paving, surface: Surface, module: Module, points, weights, sphere_radius=None) -> Alignment:
-    """One sphere of radius `sphere_radius` on the optical axis; modules tangent to it, positioners on it.
+def axial_sphere(paving: Paving, surface: Surface, module: Module, points, weights, sphere_radius=None) -> Alignment:
+    """One sphere of radius `sphere_radius` centred on the optical axis; modules tangent to it, positioners on it.
 
     The sphere is moved along z to the height that minimises the weighted sum of (sphere - surface)² over the
     points of all modules.
     """
-    radius = _need_radius(sphere_radius, "common_sphere")
+    radius = _need_radius(sphere_radius, "axial_sphere")
     sphere = Asphere(radius)
     corners = tangent_corners(paving.vertices, sphere)
     q = on_modules(corners, points)
@@ -309,11 +317,32 @@ def common_sphere(paving: Paving, surface: Surface, module: Module, points, weig
 
 ALIGNMENTS = {
     "tangent": tangent,
-    "best_height": best_height,
-    "own_sphere": own_sphere,
-    "tangent_sphere": tangent_sphere,
-    "common_sphere": common_sphere,
+    "flat_lsq_height": flat_lsq_height,
+    "module_sphere_fit": module_sphere_fit,
+    "fixed_radius_sphere": fixed_radius_sphere,
+    "axial_sphere": axial_sphere,
 }
+
+
+def alignment_name(name: str) -> str:
+    """The name of an alignment in `ALIGNMENTS`, with a warning when it is given by its old name.
+
+    Parameters
+    ----------
+    name : str
+        An alignment name, current or old (`OLD_NAMES`).
+
+    Returns
+    -------
+    str
+    """
+    if name in OLD_NAMES:
+        warnings.warn(f"alignment '{name}' is now called '{OLD_NAMES[name]}'; the old name will stop working",
+                      DeprecationWarning, stacklevel=4)          # the line that made the FocalPlane
+        return OLD_NAMES[name]
+    if name not in ALIGNMENTS:
+        raise ValueError(f"unknown alignment '{name}': choose one of {', '.join(ALIGNMENTS)}")
+    return name
 
 
 def _weighted_mean(values, weights, axis=-1):

@@ -15,14 +15,15 @@ module:                        # Rombach et al. 2024
 
 paving:                        # semi-frameless groups of 4 modules
   diameter: 1184.428           # modules lie fully inside this circle
-  inner_gap: 0.5               # between the 4 modules of a group
-  group_gap: 4.4               # between neighbouring groups
+  inner_gap: 0.5               # module spacing in a group of 4, edge to edge in the plane of the plate
+  group_gap: 4.4               # spacing between neighbouring groups, edge to edge in the plane of the plate
   fiducial_side: 12.0          # side of the fiducial hexagons where 6 module corners meet
   centre: vertex               # vertex: the corners of 6 groups meet at the plate centre; module: a module is centred on it
 
-alignment: own_sphere          # tangent | best_height | own_sphere | tangent_sphere | common_sphere
+alignment: module_sphere_fit   # tangent | flat_lsq_height | module_sphere_fit | fixed_radius_sphere | axial_sphere
 fit_over: module               # module | patrol_discs
-sphere_radius: 10477.594       # for tangent_sphere and common_sphere: best-fit sphere quoted by Rombach et al. 2024
-                               # (10262.2 = sphere through the asphere vertex and the plate edge)
+sphere_radius: fit             # for fixed_radius_sphere and axial_sphere, in mm; fit: least-squares sphere of this
+                               # surface over the plate (10112.7). Alternatives: 10477.594, the radius quoted by
+                               # Rombach et al. 2024; 10262.2, the sphere through the vertex and the plate edge
 mesh: 64                       # each module is cut into mesh^2 equal triangles
 tolerance: 0.050               # focus tolerance along the optical axis, +- mm

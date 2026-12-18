@@ -1,7 +1,7 @@
 """The `focalplane-view` command: build the 3D viewer of a configuration file and open it in the browser.
 
     focalplane-view configs/must.yaml
-    focalplane-view configs/must.yaml --alignment common_sphere
+    focalplane-view configs/must.yaml --alignment axial_sphere
 
 The page is served on this machine at http://127.0.0.1:PORT/ until Ctrl-C, so the same command works on a remote
 machine: in a VS Code terminal the page opens in the local browser and VS Code forwards the port; over plain ssh,
@@ -57,6 +57,7 @@ def main(argv=None):
     focal_plane = FocalPlane.from_dict(config)
     path = focal_plane.view(args.output or Path("figures") / name, mesh=args.mesh)
     print(f"wrote {path}", flush=True)
+    print(summary_line(focal_plane), flush=True)
     if args.no_serve:
         return
 
@@ -70,6 +71,26 @@ def main(argv=None):
             httpd.serve_forever()
         except KeyboardInterrupt:
             pass
+
+
+def summary_line(focal_plane) -> str:
+    """The focal plane's main numbers in one line: worst defocus, area in focus and smallest body clearance.
+
+    Parameters
+    ----------
+    focal_plane : FocalPlane
+
+    Returns
+    -------
+    str
+    """
+    summary = focal_plane.summary()
+    line = (f"{focal_plane.alignment}: worst defocus {1e3 * summary['worst']:.1f} µm (module "
+            f"{summary['worst_module']}), {100 * summary['in_focus']:.1f} % of the reachable area within "
+            f"±{1e3 * focal_plane.tolerance:.0f} µm")
+    if focal_plane.module.body_length is not None:
+        line += f", smallest body clearance {focal_plane.clearances()[1].min():.3f} mm"
+    return line
 
 
 def server(path, port: int = PORT, focal_plane=None, mesh: int = 24) -> ThreadingHTTPServer:

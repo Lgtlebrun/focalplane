@@ -8,21 +8,21 @@
   #view { position: absolute; inset: 0; }
   .box { position: absolute; background: rgba(255, 255, 255, 0.93); padding: 8px 12px; border-radius: 6px;
          box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25); }
-  #panel { top: 10px; left: 10px; width: 260px; }
+  #panel { top: 10px; left: 10px; width: 270px; }
   #panel h1 { font-size: 14px; margin: 0 0 2px; }
   fieldset { border: none; margin: 6px 0 0; padding: 0; }
   legend { font-weight: 600; padding: 0; }
   label { display: block; }
   label.disabled { color: #a0a0a0; }
   button { margin: 2px 2px 2px 0; }
-  #alignment { width: 100%; }
+  select { width: 100%; }
   #strategy { color: #52514e; font-size: 12px; margin-top: 3px; }
   #position { width: 150px; vertical-align: middle; }
   .hint, .note { color: #52514e; margin-top: 6px; font-size: 12px; }
-  #info { top: 10px; right: 10px; min-width: 230px; max-width: 300px; display: none; }
+  #info { top: 10px; right: 10px; min-width: 230px; max-width: 320px; display: none; }
   #info h2 { font-size: 13px; margin: 0 0 4px; }
   #status { bottom: 10px; left: 10px; max-width: 60%; }
-  #colourbar { bottom: 10px; right: 10px; width: 260px; display: none; }
+  #colourbar { bottom: 10px; right: 10px; width: 290px; display: none; }
   #gradient { height: 12px; margin: 4px 0 2px; border: 1px solid #898781; }
   #ticks { display: flex; justify-content: space-between; }
   .swatch { display: inline-block; width: 12px; height: 12px; border: 1px solid #898781; vertical-align: middle; }
@@ -32,19 +32,24 @@
 <div id="view"></div>
 <div id="panel" class="box">
   <h1>Focal plane</h1>
-  <fieldset><legend>Populate strategy</legend>
+  <fieldset><legend>Module alignment</legend>
     <select id="alignment"></select>
     <div id="strategy"></div>
   </fieldset>
+  <fieldset><legend>Colour modules by</legend>
+    <select id="colour">
+      <option value="defocus">defocus (fibre tip above the focal surface)</option>
+      <option value="worst">worst defocus in each module</option>
+      <option value="piston">piston (module centre above the focal surface)</option>
+      <option value="lift">positioner lift (fibre tips above the plate)</option>
+      <option value="clearance">clearance between module bodies</option>
+      <option value="none">nothing (grey plates)</option>
+    </select>
+  </fieldset>
   <fieldset><legend>Show</legend>
-    <label><input type="checkbox" id="plates" checked> module plates</label>
-    <label><input type="checkbox" id="bodies" checked> module bodies</label>
-    <label><input type="checkbox" id="positioners"> positioners (patrol discs)</label>
+    <label><input type="checkbox" id="bodies"> module bodies</label>
+    <label><input type="checkbox" id="positioners"> patrol discs (outlines)</label>
     <label><input type="checkbox" id="fiducials" checked> fiducials <span class="swatch" id="swatch-fiducial"></span></label>
-    <label><input type="checkbox" id="surface"> focal surface</label>
-    <label><input type="checkbox" id="collisions" checked> colliding bodies in red
-      <span class="swatch" id="swatch-collision"></span></label>
-    <label><input type="checkbox" id="defocus"> fibre tip - surface height</label>
   </fieldset>
   <fieldset><legend>Cut</legend>
     <select id="cut"><option value="none">none</option><option value="x">plane x = const</option>
@@ -55,37 +60,38 @@
   <fieldset><legend>View</legend>
     <button data-view="front">front</button><button data-view="back">back</button><button
       data-view="side">side</button><button data-view="oblique">oblique</button>
-    <label><input type="checkbox" id="orthographic"> orthographic</label>
+    <label><input type="checkbox" id="orthographic" checked> orthographic</label>
   </fieldset>
-  <div class="hint">drag: rotate · right drag: pan · wheel: zoom · click a module to highlight it and show its
-    numbers</div>
+  <div class="hint">drag: rotate · right drag: pan · wheel: zoom · click a module to show its numbers</div>
 </div>
 <div id="info" class="box"></div>
 <div id="status" class="box"></div>
 <div id="colourbar" class="box">
-  fibre tip - surface height (µm), nearest positioner
+  <div id="colour-label"></div>
   <div id="gradient"></div>
-  <div id="ticks"><span id="tick-low"></span><span>0</span><span id="tick-high"></span></div>
-  <span class="swatch" style="background: #d9d9d9"></span> no fibre reaches
+  <div id="ticks"><span id="tick-low"></span><span id="tick-middle"></span><span id="tick-high"></span></div>
+  <div id="colour-note" class="note"></div>
 </div>
 <script>__THREE_JS__</script>
 <script>const DATA = __FOCALPLANE_DATA__;</script>
 <script>
 "use strict";
-// Draws the focal plane from the scene data (lengths in mm, z = optical axis, +z towards the incoming light). The
-// modules are drawn by build(), again for each populate strategy picked in the list; fiducials and surface once.
+// Draws the focal plane from the scene data (lengths in mm; defocus, piston and lift in µm; z = optical axis, +z
+// towards the incoming light). The modules are drawn by build(), again for each alignment picked in the list; the
+// fiducials once.
 let data = DATA;
-const n = DATA.plates.length;                            // the same modules, bodies and plate for every strategy
+const n = DATA.plates.length;                            // the same modules, bodies and plate for every alignment
 const hasBodies = DATA.backs !== null;
 const R = DATA.diameter / 2;
+const TOL = DATA.tolerance;
 const bodyLength = hasBodies ? Math.max(...DATA.backs.map((b, m) =>
   Math.hypot(...[0, 1, 2].map(k => b[0][k] - DATA.plates[m][0][k])))) : 0;
-const COLOURS = { plate: "#cfcfcf", body: "#b5b5b5", collision: "#e34948", selected: "#1baf7a", edge: "#52514e",
-                  bodyEdge: "#8c8c8c", fiducial: "#eda100", positioner: "#0b0b0b", surface: "#2171b5",
-                  unreached: "#d9d9d9", selection: "#0b0b0b" };
+const COLOURS = { plate: "#cfcfcf", body: "#b5b5b5", overlap: "#e34948", edge: "#52514e", bodyEdge: "#8c8c8c",
+                  fiducial: "#898781", positioner: "#0b0b0b", unreached: "#7f7f7f", selection: "#eda100" };
 const element = id => document.getElementById(id);
 const served = window.location.protocol.startsWith("http");   // by focalplane-view, which places the modules again
-for (const name of ["fiducial", "collision"]) element(`swatch-${name}`).style.background = COLOURS[name];
+const swatch = colour => `<span class="swatch" style="background: ${colour}"></span>`;
+element("swatch-fiducial").style.background = COLOURS.fiducial;
 
 // renderer, cameras, controls, lights
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -126,16 +132,67 @@ window.addEventListener("resize", () => {
   render();
 });
 
-// colours
-const linear = hex => new THREE.Color(hex);
-const stops = DATA.colours.map(hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255));
-function divergingColour(value) {                        // sRGB interpolation, as matplotlib does
-  const t = Math.min(1, Math.max(0, (value / data.limit + 1) / 2)) * (stops.length - 1);
+// colour scales: values beyond the ends take the end colours
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
+const PALETTES = { diverging: DATA.colours.diverging.map(rgb), sequential: DATA.colours.sequential.map(rgb) };
+function rampColour(palette, value, lo, hi) {           // sRGB interpolation, as matplotlib does
+  const stops = PALETTES[palette];
+  const t = Math.min(1, Math.max(0, hi > lo ? (value - lo) / (hi - lo) : 0.5)) * (stops.length - 1);
   const i = Math.min(stops.length - 2, Math.floor(t)), f = t - i;
-  const rgb = stops[i].map((c, k) => c + f * (stops[i + 1][k] - c));
-  return new THREE.Color().setRGB(rgb[0], rgb[1], rgb[2], THREE.SRGBColorSpace);
+  const c = stops[i].map((x, k) => x + f * (stops[i + 1][k] - x));
+  return new THREE.Color().setRGB(c[0], c[1], c[2], THREE.SRGBColorSpace);
 }
-element("gradient").style.background = `linear-gradient(to right, ${DATA.colours.join(", ")})`;
+const hasPiston = d => d.piston.some(p => Math.abs(p) >= 0.01);
+const hasLift = d => d.lift.some(row => row.some(l => Math.abs(l) >= 0.01));
+const liftRange = d => [Math.min(...d.lift.map(row => Math.min(...row))), Math.max(...d.lift.map(row => Math.max(...row)))];
+let clearanceOf = [];                                    // smallest clearance of each module to a neighbour, and which
+
+// what each colouring shows: palette, scale ends, colour-bar label and note, and the value of module m
+function scale(mode) {
+  const beyond = values => values.some(v => v !== null && Math.abs(v) > TOL);
+  if (mode === "defocus") return { palette: "diverging", lo: -TOL, hi: TOL, saturates: beyond(data.defocus.flat()),
+    label: "defocus (µm): fibre tip height above the focal surface, nearest positioner; + = towards the light",
+    note: `The scale ends at the focus tolerance, ±${TOL.toFixed(0)} µm. ${swatch(COLOURS.unreached)} no fibre reaches` };
+  if (mode === "worst") return { palette: "sequential", lo: 0, hi: TOL, saturates: beyond(data.worst),
+    label: "worst defocus in the module, either sign (µm): over every fibre, at every point it reaches",
+    note: `The scale ends at the focus tolerance, ${TOL.toFixed(0)} µm.`, value: m => data.worst[m] };
+  if (mode === "piston") return { palette: "diverging", lo: -TOL, hi: TOL, saturates: beyond(data.piston),
+    label: "piston (µm): height of the module centre above the focal surface; + = towards the light",
+    note: `Same scale as the defocus, ±${TOL.toFixed(0)} µm.`, value: m => data.piston[m] };
+  if (mode === "lift") {
+    const [lo, hi] = liftRange(data);
+    return { palette: "sequential", lo, hi, saturates: false,
+      label: "positioner lift (µm): height of the fibre-tip plane above the module plate, along z",
+      note: "Each positioner is drawn as its patrol disc." };
+  }
+  if (mode === "clearance") {
+    const positive = clearanceOf.filter(c => c && c[0] > 0).map(c => c[0]);
+    const hi = positive.length ? Math.max(...positive) : 1;
+    let note = `${swatch(COLOURS.overlap)} bodies overlap.`;
+    if (DATA.straight_bodies) note += " The bodies are straight prisms, so the closest neighbours are at the" +
+      " module spacing on the plates; they can collide only if they widen towards the back (body_back_side in the" +
+      " configuration).";
+    return { palette: "sequential", lo: 0, hi, saturates: false,
+      label: "clearance to the nearest neighbouring body (mm)", note,
+      value: m => clearanceOf[m] ? clearanceOf[m][0] : null, colour: m =>
+        clearanceOf[m] && clearanceOf[m][0] < 0 ? new THREE.Color(COLOURS.overlap) : null };
+  }
+  return null;
+}
+const fixed = (x, digits) => (Math.abs(x) < 0.5 * 10 ** -digits ? 0 : x).toFixed(digits);   // no "-0"
+const signed = (x, digits) => (x > 0 ? "+" : "") + fixed(x, digits);
+function showColourbar(s) {
+  element("colourbar").style.display = s ? "block" : "none";
+  if (!s) return;
+  element("colour-label").textContent = s.label;
+  element("gradient").style.background = `linear-gradient(to right, ${DATA.colours[s.palette].join(", ")})`;
+  const diverging = s.palette === "diverging", digits = s.hi - s.lo < 10 ? 2 : 0;
+  const tick = x => diverging ? signed(x, digits) : fixed(x, digits);
+  element("tick-low").textContent = (s.saturates && diverging ? "≤ " : "") + tick(s.lo);
+  element("tick-middle").textContent = diverging ? "0" : tick((s.lo + s.hi) / 2);
+  element("tick-high").textContent = (s.saturates ? "≥ " : "") + tick(s.hi);
+  element("colour-note").innerHTML = s.note;
+}
 
 // geometry helpers
 const v3 = p => new THREE.Vector3(p[0], p[1], p[2]);
@@ -151,33 +208,33 @@ function fan(points) {                                   // a convex polygon as 
   return out;
 }
 
-// materials, shared by all modules
-const lambert = (colour, extra = {}) => new THREE.MeshLambertMaterial({ color: colour, side: THREE.DoubleSide,
-  polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, ...extra });
-const material = { plate: lambert(COLOURS.plate), body: lambert(COLOURS.body), collision: lambert(COLOURS.collision),
-                   selected: lambert(COLOURS.selected), fiducial: lambert(COLOURS.fiducial),
-                   defocus: new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide,
-                                                          polygonOffset: true, polygonOffsetFactor: 1,
-                                                          polygonOffsetUnits: 1 }),
+// materials: one plate and one body material per module, so that each takes its own colour
+const offset = { side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
+const material = { fiducial: new THREE.MeshLambertMaterial({ color: COLOURS.fiducial, ...offset }),
+                   defocus: new THREE.MeshBasicMaterial({ vertexColors: true, ...offset }),
+                   disc: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, depthWrite: false }),  // overlaps
                    positioner: new THREE.MeshBasicMaterial({ color: COLOURS.positioner, side: THREE.DoubleSide }),
                    edge: new THREE.LineBasicMaterial({ color: COLOURS.edge }),
                    bodyEdge: new THREE.LineBasicMaterial({ color: COLOURS.bodyEdge }),
                    selection: new THREE.LineBasicMaterial({ color: COLOURS.selection, depthTest: false }) };
 const loop = points => new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(points.map(v3)), material.edge);
 
-// the modules of one strategy: plate, its outline, body, defocus colours, positioners
-let modules = [], pickable = [], colliding = [], nearest = [], selected = null;
-const disc = (() => {                                    // patrol disc edge and positioner centre, see-through
-  const ring = new THREE.RingGeometry(DATA.patrol_radius - 0.12, DATA.patrol_radius, 32).toNonIndexed();
+// the modules of one alignment: plate, its outline, body, defocus colours, lift discs, patrol-disc outlines
+let modules = [], pickable = [], selected = null;
+const ring = (() => {                                    // patrol disc edge and positioner centre, see-through
+  const edge = new THREE.RingGeometry(DATA.patrol_radius - 0.12, DATA.patrol_radius, 32).toNonIndexed();
   const dot = new THREE.CircleGeometry(0.35, 12).toNonIndexed();
-  const positions = [...ring.attributes.position.array, ...dot.attributes.position.array];
+  const positions = [...edge.attributes.position.array, ...dot.attributes.position.array];
   return new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
 })();
+const disc = new THREE.CircleGeometry(DATA.patrol_radius, 24);
 const zAxis = new THREE.Vector3(0, 0, 1);
+const shared = new Set([ring, disc]);
 
 function drawModule(m) {
   const group = new THREE.Group();
-  const plate = meshFrom(fan(data.plates[m]), material.plate);
+  const plateMaterial = new THREE.MeshBasicMaterial({ color: COLOURS.plate, ...offset });
+  const plate = meshFrom(fan(data.plates[m]), plateMaterial);
   const outline = loop(data.plates[m]);
   plate.userData.module = m;
   group.add(plate, outline);
@@ -189,18 +246,18 @@ function drawModule(m) {
       faces.push(...front[k], ...front[j], ...back[j], ...front[k], ...back[j], ...back[k]);
     }
     faces.push(...fan(back));
-    body = meshFrom(faces, material.body);
+    body = meshFrom(faces, new THREE.MeshLambertMaterial({ color: COLOURS.body, ...offset }));
     body.userData.module = m;
     edges = new THREE.LineSegments(new THREE.EdgesGeometry(body.geometry, 10), material.bodyEdge);
     group.add(body, edges);
   }
-  // defocus colours on the coarse mesh, triangles in the fiducial cuts left out
+  // defocus colours on the coarse mesh, on the fixed scale; triangles in the fiducial cuts left out
   const corners = data.corners[m], limits = data.limits[m], triangles = [], colours = [];
   data.mesh.forEach((bary, t) => {
     const centre = [0, 1, 2].map(k => (bary[0][k] + bary[1][k] + bary[2][k]) / 3);
     if (centre.some((c, k) => c > limits[k])) return;
     const value = data.defocus[m][t];
-    const colour = value === null ? linear(COLOURS.unreached) : divergingColour(value);
+    const colour = value === null ? new THREE.Color(COLOURS.unreached) : rampColour("diverging", value, -TOL, TOL);
     for (const w of bary) {
       for (let k = 0; k < 3; k++) triangles.push(w[0] * corners[0][k] + w[1] * corners[1][k] + w[2] * corners[2][k]);
       colours.push(colour.r, colour.g, colour.b);
@@ -209,84 +266,87 @@ function drawModule(m) {
   const defocus = meshFrom(triangles, material.defocus);
   defocus.geometry.setAttribute("color", new THREE.Float32BufferAttribute(colours, 3));
   defocus.userData.module = m;
-  // patrol discs at the fibre-tip height, facing along the module normal
+  // patrol discs at the fibre-tip height, facing along the module normal: filled (lift) and outlined
   const normal = v3(data.normals[m]);
   const turn = new THREE.Quaternion().setFromUnitVectors(zAxis, normal);
-  const tips = data.tips[m];
-  const positioners = new THREE.InstancedMesh(disc, material.positioner, tips.length);
-  const matrix = new THREE.Matrix4(), one = new THREE.Vector3(1, 1, 1);
-  tips.forEach((tip, i) => positioners.setMatrixAt(i,
-    matrix.compose(v3(tip).addScaledVector(normal, 0.05), turn, one)));
-  positioners.userData.module = m;
-  group.add(defocus, positioners);
+  const tips = data.tips[m], matrix = new THREE.Matrix4(), one = new THREE.Vector3(1, 1, 1);
+  const positioners = new THREE.InstancedMesh(ring, material.positioner, tips.length);
+  const discs = new THREE.InstancedMesh(disc, material.disc, tips.length);
+  tips.forEach((tip, i) => {
+    positioners.setMatrixAt(i, matrix.compose(v3(tip).addScaledVector(normal, 0.15), turn, one));
+    discs.setMatrixAt(i, matrix.compose(v3(tip).addScaledVector(normal, 0.1), turn, one));
+  });
+  positioners.userData.module = discs.userData.module = m;
+  discs.renderOrder = 1;                                 // after the plates, as they do not write depth
+  group.add(defocus, discs, positioners);
   scene.add(group);
-  pickable.push(plate, defocus);
+  pickable.push(plate, defocus, discs);
   if (body) pickable.push(body);
-  return { group, plate, outline, body, edges, defocus, positioners };
+  return { group, plate, outline, body, edges, defocus, discs, positioners };
+}
+
+function colourLift() {                                  // lift discs coloured on the current lift scale
+  if (!hasLift(data)) return;
+  const [lo, hi] = liftRange(data);
+  modules.forEach((module, m) => {
+    data.lift[m].forEach((l, i) => module.discs.setColorAt(i, rampColour("sequential", l, lo, hi)));
+    module.discs.instanceColor.needsUpdate = true;
+  });
 }
 
 function build(next) {                                   // draw the modules of `next`, in place of the current ones
   for (const module of modules) {
     scene.remove(module.group);
-    module.group.traverse(o => { if (o.geometry && o.geometry !== disc) o.geometry.dispose(); });
+    module.group.traverse(o => {
+      if (o.geometry && !shared.has(o.geometry)) o.geometry.dispose();
+      if (o.material && !Object.values(material).includes(o.material)) o.material.dispose();   // per-module ones
+    });
     module.positioners.dispose();
+    module.discs.dispose();
   }
   data = next;
-  colliding = Array.from({ length: n }, () => []);       // modules in a pair with negative clearance
-  nearest = Array.from({ length: n }, () => null);
+  clearanceOf = Array.from({ length: n }, () => null);
   data.pairs.forEach(([a, b], k) => {
     const c = data.clearance[k];
-    if (c < 0) { colliding[a].push(b); colliding[b].push(a); }
-    for (const [m, other] of [[a, b], [b, a]]) if (nearest[m] === null || c < nearest[m][0]) nearest[m] = [c, other];
+    for (const [m, other] of [[a, b], [b, a]]) if (clearanceOf[m] === null || c < clearanceOf[m][0]) clearanceOf[m] = [c, other];
   });
   pickable = [];
   modules = Array.from({ length: n }, (_, m) => drawModule(m));
+  colourLift();
   element("alignment").value = data.alignment;
   element("strategy").replaceChildren(...data.strategy.map(line =>
     Object.assign(document.createElement("div"), { textContent: line })));
-  element("tick-low").textContent = (-data.limit).toFixed(1);
-  element("tick-high").textContent = "+" + data.limit.toFixed(1);
+  const available = { piston: hasPiston(data), lift: hasLift(data), clearance: hasBodies };
+  for (const option of element("colour").options) {
+    option.disabled = available[option.value] === false;
+    option.title = option.disabled ? { piston: "every module centre lies on the focal surface",
+      lift: "the fibre tips move in the module plates", clearance: "no module bodies (set body_length)" }[option.value] : "";
+  }
+  const asked = [...element("colour").options].find(option => option.value === wantedColour);
+  element("colour").value = asked && !asked.disabled ? wantedColour : "defocus";
   statusLine();
   if (selected === null) update();
-  else showModule(selected);                             // the same module, in the new strategy
+  else showModule(selected);                             // the same module, in the new alignment
 }
 
-// fiducials and the focal surface, the same for every strategy
+// fiducials, the same for every alignment
 const fiducials = DATA.fiducials.map(hexagon => {
   const mesh = meshFrom(fan(hexagon), material.fiducial);
   mesh.userData.centre = [0, 1].map(k => hexagon.reduce((s, p) => s + p[k], 0) / 6);
   scene.add(mesh);
   return mesh;
 });
-const cutPlane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);
-const surface = (() => {
-  const grid = DATA.surface, rings = grid.length, spokes = grid[0].length, positions = [], index = [];
-  for (const ring of grid) for (const p of ring) positions.push(...p);
-  for (let i = 0; i < rings - 1; i++) for (let j = 0; j < spokes - 1; j++) {
-    const a = i * spokes + j, b = a + spokes;
-    index.push(a, b, a + 1, a + 1, b, b + 1);
-  }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setIndex(index);
-  geometry.computeVertexNormals();
-  const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color: COLOURS.surface, transparent: true,
-    opacity: 0.3, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: 4,
-    polygonOffsetUnits: 4, clippingPlanes: [] }));
-  scene.add(mesh);
-  return mesh;
-})();
 
 // the selected module's plate outline and body edges, drawn over everything so that they show through neighbours
 const selection = new THREE.LineLoop(new THREE.BufferGeometry(), material.selection);
 const selectionBody = new THREE.LineSegments(new THREE.BufferGeometry(), material.selection);
 for (const lines of [selection, selectionBody]) {
-  lines.renderOrder = 1;
+  lines.renderOrder = 2;
   lines.visible = false;
   scene.add(lines);
 }
 
-// state of the checkboxes and the cut, applied to the scene
+// state of the controls and the cut, applied to the scene
 const checked = id => element(id).checked;
 function inside(centre) {
   const axis = element("cut").value;
@@ -295,18 +355,24 @@ function inside(centre) {
   return checked("flip") ? value >= at : value <= at;
 }
 function update() {
-  const showDefocus = checked("defocus"), red = checked("collisions") && hasBodies;
+  const mode = element("colour").value, s = scale(mode);
   const showBodies = checked("bodies") && hasBodies;
+  const plain = new THREE.Color(COLOURS.plate), bodyGrey = new THREE.Color(COLOURS.body);
   modules.forEach((module, m) => {
     module.group.visible = inside(data.centres[m]);
-    module.plate.visible = checked("plates") && !showDefocus;
-    module.outline.visible = checked("plates") || showDefocus;
-    module.defocus.visible = showDefocus;
+    module.defocus.visible = mode === "defocus";
+    module.discs.visible = mode === "lift";
+    module.plate.visible = mode !== "defocus";
     module.positioners.visible = checked("positioners");
-    const fill = m === selected ? material.selected : red && colliding[m].length > 0 ? material.collision : null;
-    module.plate.material = fill || material.plate;
+    let colour = null;
+    if (s && s.value) {
+      colour = (s.colour && s.colour(m)) || null;
+      const value = s.value(m);
+      if (!colour && value !== null) colour = rampColour(s.palette, value, s.lo, s.hi);
+    }
+    module.plate.material.color.copy(colour || plain);
     if (module.body) {
-      module.body.material = fill || material.body;
+      module.body.material.color.copy(colour || bodyGrey);
       module.body.visible = module.edges.visible = showBodies;
     }
   });
@@ -314,36 +380,27 @@ function update() {
   selection.visible = shown;
   selectionBody.visible = shown && showBodies;
   for (const f of fiducials) f.visible = checked("fiducials") && inside(f.userData.centre);
-  surface.visible = checked("surface");
-  const axis = element("cut").value, at = Number(element("position").value), sign = checked("flip") ? 1 : -1;
-  cutPlane.normal.set(axis === "x" ? sign : 0, axis === "y" ? sign : 0, 0);
-  cutPlane.constant = -sign * at;
-  surface.material.clippingPlanes = axis === "none" ? [] : [cutPlane];
-  element("position-value").textContent = `${at} mm`;
-  element("colourbar").style.display = showDefocus ? "block" : "none";
+  element("position-value").textContent = `${element("position").value} mm`;
+  showColourbar(s);
   render();
 }
 element("position").min = String(-Math.ceil(R));
 element("position").max = String(Math.ceil(R));
-for (const id of ["plates", "bodies", "positioners", "fiducials", "surface", "collisions", "defocus", "cut", "flip",
-                  "position"]) element(id).addEventListener("input", update);
-if (!hasBodies) for (const id of ["bodies", "collisions"]) {
-  element(id).checked = false; element(id).disabled = true; element(id).parentElement.classList.add("disabled");
+for (const id of ["colour", "bodies", "positioners", "fiducials", "cut", "flip", "position"])
+  element(id).addEventListener("input", update);
+let wantedColour = "defocus";                            // kept across alignments that cannot show it
+element("colour").addEventListener("input", () => { wantedColour = element("colour").value; });
+if (!hasBodies) {
+  element("bodies").checked = false; element("bodies").disabled = true;
+  element("bodies").parentElement.classList.add("disabled");
 }
 
-// populate strategy: the list places the modules again, through focalplane-view
+// alignment: the list places the modules again, through focalplane-view
 const strategies = { [DATA.alignment]: DATA };
-for (const [name, label] of Object.entries(DATA.alignments)) {
-  const option = new Option(label, name);
-  if (DATA.unavailable.includes(name)) {
-    option.disabled = true;
-    option.title = "needs sphere_radius in the configuration";
-  }
-  element("alignment").add(option);
-}
+for (const [name, label] of Object.entries(DATA.alignments)) element("alignment").add(new Option(label, name));
 if (!served) {
   element("alignment").disabled = true;
-  element("alignment").title = "switching the strategy needs focalplane-view, which places the modules again";
+  element("alignment").title = "switching the alignment needs focalplane-view, which places the modules again";
 }
 async function switchTo(name) {
   const list = element("alignment");
@@ -359,7 +416,7 @@ async function switchTo(name) {
     build(strategies[name]);
   } catch (error) {
     list.value = data.alignment;
-    element("status").textContent = `could not place the modules with this strategy: ${error.message}`;
+    element("status").textContent = `could not place the modules with this alignment: ${error.message}`;
   } finally {
     list.disabled = false;
   }
@@ -384,6 +441,17 @@ function setView(name) {
   controls.update();
   render();
 }
+function zoomTo(m, factor) {                             // keep the viewing direction, centre module m, magnify
+  const offset = camera.position.clone().sub(controls.target);
+  controls.target.copy(v3(data.centres[m]));
+  if (camera === orthographic) {
+    camera.position.copy(controls.target).add(offset);
+    camera.zoom = factor;
+    camera.updateProjectionMatrix();
+  } else camera.position.copy(controls.target).add(offset.divideScalar(factor));
+  controls.update();
+  render();
+}
 document.querySelectorAll("button[data-view]").forEach(b => b.addEventListener("click", () => setView(b.dataset.view)));
 element("orthographic").addEventListener("input", () => {
   const next = checked("orthographic") ? orthographic : perspective;
@@ -396,26 +464,30 @@ element("orthographic").addEventListener("input", () => {
   render();
 });
 
-// numbers of a module, on click; the module stays selected across strategies
-const fmt = (x, digits) => x === null ? "n/a" : x.toFixed(digits);
-const signed = (x, digits) => x === null ? "n/a" : (x > 0 ? "+" : "") + x.toFixed(digits);
+// numbers of a module, on click; the module stays selected across alignments
 function showModule(m) {
   selected = m;
-  const lines = [`distance from the plate centre: ${fmt(data.distance[m], 1)} mm`,
-    `tilt from the optical axis: ${fmt(data.tilt[m], 2)}°`,
-    `largest fibre tip - surface gap: ${fmt(data.worst[m], 1)} µm`,
-    `shift from the ${data.surface_type}: ${signed(data.shift_surface[m], 2)} µm`];
-  let note = "Shifts: height of the plate centre along z, + towards the light.";
-  if (data.shift_sphere) {
-    lines.push(`shift from the best-fit sphere: ${signed(data.shift_sphere[m], 2)} µm`);
-    note += ` Best-fit sphere: radius ${(data.sphere_radius / 1e3).toFixed(2)} m, touching the plate at its centre,` +
-            ` moved along z to its least-squares height on the ${data.surface_type}.`;
+  const [x, y] = data.centres[m];
+  const lines = [`distance of the centre from the optical axis: ${data.distance[m].toFixed(1)} mm`,
+    `tilt from the optical axis: ${data.tilt[m].toFixed(2)}°`,
+    `worst defocus, either sign: ${data.worst[m].toFixed(1)} µm`];
+  const terms = ["defocus = fibre tip z - focal surface z"];
+  if (hasPiston(data)) {
+    lines.push(`piston: ${signed(data.piston[m], 2)} µm`);
+    terms.push("piston = module centre z - focal surface z");
   }
-  if (hasBodies && nearest[m]) {
-    lines.push(`smallest clearance to a neighbour: ${nearest[m][0].toFixed(3)} mm (module ${nearest[m][1]})`);
-    lines.push(colliding[m].length ? `collides with module ${colliding[m].join(", ")}` : "collides with none");
+  if (hasLift(data)) {
+    const lift = data.lift[m];
+    lines.push(`positioner lift: ${Math.min(...lift).toFixed(1)} to ${Math.max(...lift).toFixed(1)} µm`);
+    terms.push("lift = fibre-tip plane z - plate z at the positioner");
   }
-  element("info").innerHTML = `<h2>module ${m}</h2>` + lines.join("<br>") + `<div class="note">${note}</div>`;
+  if (hasBodies && clearanceOf[m]) {
+    const [c, other] = clearanceOf[m];
+    lines.push(c < 0 ? `body overlaps module ${other} by ${(-c).toFixed(3)} mm`
+                     : `nearest body: module ${other}, ${c.toFixed(3)} mm away`);
+  }
+  element("info").innerHTML = `<h2>module ${m}, centre at x = ${x.toFixed(1)}, y = ${y.toFixed(1)} mm</h2>` +
+    lines.join("<br>") + `<div class="note">${terms.join("; ")}; + = towards the light.</div>`;
   element("info").style.display = "block";
   selection.geometry.dispose();
   selection.geometry = new THREE.BufferGeometry().setFromPoints(
@@ -443,36 +515,35 @@ renderer.domElement.addEventListener("pointerup", e => {
   else hideModule();
 });
 
-// status line
+// status line: the answers at a glance; the worst module is a link to it
 function statusLine() {
-  const parts = [`${n} modules`];
+  const s = data.summary;
+  const link = Object.assign(document.createElement("a"), { href: "#", textContent: `module ${s.worst_module}` });
+  link.addEventListener("click", e => { e.preventDefault(); showModule(s.worst_module); zoomTo(s.worst_module, 6); });
+  const parts = [`${n} modules · worst defocus ${s.worst.toFixed(1)} µm, in `, link,
+    ` · ${s.in_focus.toFixed(1)} % of the reachable area within ±${TOL.toFixed(0)} µm`];
   if (hasBodies) {
     const k = data.clearance.indexOf(Math.min(...data.clearance));
     const count = data.clearance.filter(c => c < 0).length;
-    parts.push(`bodies ${bodyLength.toFixed(0)} mm long`,
-               `${count} colliding pair${count === 1 ? "" : "s"} of neighbouring bodies`,
-               `smallest clearance ${data.clearance[k].toFixed(3)} mm (modules ${data.pairs[k].join(" and ")})`);
-  } else parts.push("no module bodies (set body_length in the module configuration)");
-  element("status").textContent = parts.join(" · ");
+    parts.push(` · smallest body clearance ${data.clearance[k].toFixed(3)} mm (modules ${data.pairs[k].join(" and ")})`,
+               count ? `, ${count} overlapping pair${count === 1 ? "" : "s"}` : ", no overlaps");
+  }
+  element("status").replaceChildren(...parts);
 }
 
-// initial state from the address, e.g. viewer.html#view=back&defocus=1&cut=x&at=0, #module=12&zoom=10 for a close
-// view of module 12, or #alignment=common_sphere for another populate strategy (served pages only)
+// initial state from the address, e.g. viewer.html#colour=piston&view=back&cut=x&at=0, #module=12&zoom=10 for a
+// close view of module 12, or #alignment=axial_sphere for another alignment (served pages only)
 const params = new URLSearchParams(window.location.hash.slice(1));
-for (const id of ["plates", "bodies", "positioners", "fiducials", "surface", "collisions", "defocus", "flip",
-                  "orthographic"]) if (params.has(id) && !element(id).disabled) element(id).checked = params.get(id) === "1";
+for (const id of ["bodies", "positioners", "fiducials", "flip", "orthographic"])
+  if (params.has(id) && !element(id).disabled) element(id).checked = params.get(id) === "1";
+if (params.has("colour")) wantedColour = params.get("colour");
 if (params.has("cut")) element("cut").value = params.get("cut");
 if (params.has("at")) element("position").value = params.get("at");
 if (checked("orthographic")) element("orthographic").dispatchEvent(new Event("input"));
-setView(params.get("view") || "oblique");
-if (params.has("module") && params.has("zoom")) {
-  const offset = camera.position.clone().sub(controls.target).divideScalar(Number(params.get("zoom")));
-  controls.target.copy(v3(DATA.centres[Number(params.get("module"))]));
-  camera.position.copy(controls.target).add(offset);
-  controls.update();
-}
+setView(params.get("view") || "front");
 if (params.has("module")) selected = Number(params.get("module"));
 build(DATA);
+if (params.has("module") && params.has("zoom")) zoomTo(Number(params.get("module")), Number(params.get("zoom")));
 if (params.has("alignment") && served) switchTo(params.get("alignment"));
 </script>
 </body>

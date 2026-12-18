@@ -22,4 +22,4 @@ def small_config():
 
 @pytest.fixture
 def small_plane(small_config):
-    return FocalPlane.from_dict({**small_config, "alignment": "own_sphere"})
+    return FocalPlane.from_dict({**small_config, "alignment": "module_sphere_fit"})

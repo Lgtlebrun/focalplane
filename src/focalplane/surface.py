@@ -1,14 +1,14 @@
 """Analytical focal surfaces and sphere fits.
 
 A focal surface gives its height z(x, y) along the optical axis and the gradient of that height; normals, the mean
-radius of curvature and the plots follow from these two. All lengths in mm.
+radius of curvature and the plot follow from these two. All lengths in mm.
 
 Direction of z: +z points against the incoming light, from the focal surface towards the corrector, as in the
 even-asphere equation of Cai et al. (2025, eq. 1) whose MUST coefficients the configurations copy. The focal surface
 is then concave towards the light, with a positive radius, and the module bodies sit behind it, at -z. Optical-design
 programs such as Zemax put +z along the light: there the same surface has all signs flipped (for MUST,
-R = -11698.7 mm, a4 = -3.76762e-11, a6 = +5.86796e-17). A height "fibre tip - surface" > 0 means the tip is in front
-of the surface, towards the corrector.
+R = -11698.7 mm, a4 = -3.76762e-11, a6 = +5.86796e-17). A defocus (fibre tip z - surface z) > 0 means the tip is in
+front of the surface, towards the corrector.
 """
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -20,7 +20,7 @@ from scipy.optimize import least_squares
 class Surface(ABC):
     """Focal surface z(x, y), heights along the optical axis (mm).
 
-    A subclass gives `z`, `gradient` and `to_dict`; `normal`, `mean_curvature_radius` and the plots work from them.
+    A subclass gives `z`, `gradient` and `to_dict`; `normal`, `mean_curvature_radius` and the plot work from them.
     A new subclass is added to `SURFACES` so that configurations can name it.
     """
 
@@ -67,112 +67,40 @@ class Surface(ABC):
                    / (1 + p**2 + q**2) ** 1.5)
         return 2 / twice_h
 
-    def plot_3d(self, r_max: float, figpath=None, elevation: float = 25.0, azimuth: float = -60.0):
-        """3D view of the surface height over the disc r <= `r_max`.
+    def plot_sphere_residuals(self, r_max: float, spheres: dict, figpath=None):
+        """Height of the surface above each of a few spheres, along a plate radius.
 
         Parameters
         ----------
         r_max : float
-            Radius of the plotted disc (mm).
+            Length of the plotted radius (mm).
+        spheres : dict
+            Spheres centred on the optical axis, `{label: (radius, height on the axis)}` in mm, e.g. from
+            `axial_lsq_sphere`.
         figpath : str or Path, optional
             Save the figure there (PDF when the path has no suffix).
-        elevation, azimuth : float, optional
-            Viewing angles (deg).
 
         Returns
         -------
         fig, ax
         """
-        from .plotting import save
-
-        fig, ax = _surface_figure(self, r_max)
-        ax.view_init(elev=elevation, azim=azimuth)
-        save(fig, figpath)
-        return fig, ax
-
-    def tilt_animation(self, r_max: float, figpath=None, elevations=range(5, 51, 5), azimuth: float = -60.0) -> str:
-        """The 3D view of `plot_3d`, tilting through `elevations`.
-
-        Parameters
-        ----------
-        r_max : float
-            Radius of the plotted disc (mm).
-        figpath : str or Path, optional
-            Save a back-and-forth GIF there (GIF when the path has no suffix).
-        elevations : sequence of float, optional
-            Viewing tilts above the plate (deg), one frame each.
-        azimuth : float, optional
-            Viewing azimuth (deg).
-
-        Returns
-        -------
-        str
-            HTML player of the animation; show it in a notebook with `IPython.display.HTML(html)`.
-        """
-        import matplotlib.pyplot as plt
-        from matplotlib.animation import FuncAnimation
-
-        from .plotting import figure_path
-
-        fig, ax = _surface_figure(self, r_max)
-        elevations = np.asarray(elevations, dtype=float)
-        tilt = lambda e: ax.view_init(elev=e, azim=azimuth)  # noqa: E731
-        with plt.rc_context({"animation.frame_format": "jpeg", "savefig.dpi": 100}):
-            html = FuncAnimation(fig, tilt, frames=elevations, interval=150).to_jshtml(default_mode="reflect")
-        if figpath is not None:
-            frames = np.r_[elevations, elevations[-2:0:-1]]
-            FuncAnimation(fig, tilt, frames=frames, interval=150).save(figure_path(figpath, ".gif"), writer="pillow", dpi=100)
-        plt.close(fig)
-        return html
-
-    def plot_profile(self, r_max: float, spheres: dict | None = None, figpath=None):
-        """Profile of the surface along the x axis and, for each sphere, the surface height above it.
-
-        The spheres are drawn only as differences: at the scale of the profile they lie on the surface.
-
-        Parameters
-        ----------
-        r_max : float
-            Half-length of the plotted profile (mm).
-        spheres : dict, optional
-            Spheres centred on the optical axis, `{label: (radius, height on the axis)}` in mm. Without spheres
-            only the profile is drawn.
-        figpath : str or Path, optional
-            Save the figure there (PDF when the path has no suffix).
-
-        Returns
-        -------
-        fig, axes
-            The profile panel, then the difference panel when spheres are given.
-        """
         import llplot
         import matplotlib.pyplot as plt
 
-        from .plotting import SURFACE_COLOUR, save
+        from .plotting import save
 
-        spheres = spheres or {}
-        x = np.linspace(-r_max, r_max, 6001)
-        z = self.z(np.column_stack([x, np.zeros_like(x)]))
-        fig, axes = plt.subplots(1, 2 if spheres else 1, figsize=(7.2 if spheres else 3.6, 2.8), layout="constrained",
-                                 squeeze=False)
-        axes = axes[0]
-        axes[0].plot(x, z, color=SURFACE_COLOUR, marker="")
-        axes[0].set_ylabel("surface height z (mm)")
-        if spheres:
-            lo = hi = 0.0
-            for (label, (radius, height)), colour in zip(spheres.items(), llplot.CATEGORICAL[1:]):
-                difference = 1e3 * (z - height - Asphere(radius).sag(np.abs(x)))
-                axes[1].plot(x, difference, color=colour, marker="", label=label)
-                lo, hi = min(lo, difference.min()), max(hi, difference.max())
-            axes[1].axhline(0, color="0.5", linewidth=1)
-            axes[1].set_ylim(lo - 0.05 * (hi - lo), hi + 0.18 * len(spheres) * (hi - lo))   # room for the legend
-            axes[1].set_ylabel("surface - sphere (µm)")
-            axes[1].legend(loc="upper center")
-        for ax in axes:
-            ax.set_xlim(-r_max, r_max)
-            ax.set_xlabel("x (mm)")
+        r = np.linspace(0, r_max, 3001)
+        z = self.z(np.column_stack([r, np.zeros_like(r)]))
+        fig, ax = plt.subplots(figsize=(6, 3.4 + 0.25 * len(spheres)), layout="constrained")
+        for (label, (radius, height)), colour in zip(spheres.items(), llplot.CATEGORICAL[1:]):
+            ax.plot(r, 1e3 * (z - height - Asphere(radius).sag(r)), color=colour, marker="", label=label)
+        ax.axhline(0, color="0.5", linewidth=1, marker="")
+        ax.set_xlim(0, r_max)
+        ax.set_xlabel("distance from the optical axis (mm)")
+        ax.set_ylabel("focal surface height above the sphere (µm)\n+ = towards the light")
+        fig.legend(loc="outside lower center")
         save(fig, figpath)
-        return fig, axes
+        return fig, ax
 
 
 @dataclass(frozen=True)
@@ -196,7 +124,7 @@ class Asphere(Surface):
     --------
     >>> surface = Asphere(radius=11698.7, coefficients=(0.0, 3.76762e-11, -5.86796e-17))
     >>> surface.sag(592.2)                       # height at the plate edge, mm
-    >>> sphere = Asphere(radius=10477.594)       # sphere through the vertex
+    >>> sphere = Asphere(radius=10000.0)         # sphere through the vertex
     """
 
     radius: float
@@ -275,33 +203,6 @@ class Asphere(Surface):
 SURFACES = {"asphere": Asphere}
 
 
-def _surface_figure(surface: Surface, r_max: float):
-    """3D figure of the surface height over the disc r <= r_max, without a viewing angle."""
-    import matplotlib.pyplot as plt
-    from matplotlib.ticker import MaxNLocator
-
-    from .plotting import SEQUENTIAL
-
-    r = np.linspace(0, r_max, 60)
-    theta = np.linspace(0, 2 * np.pi, 91)
-    rr, tt = np.meshgrid(r, theta)
-    x, y = rr * np.cos(tt), rr * np.sin(tt)
-    fig = plt.figure(figsize=(7.5, 5.5))
-    ax = fig.add_subplot(projection="3d")
-    surf = ax.plot_surface(x, y, surface.z(np.stack([x, y], axis=-1)), cmap=SEQUENTIAL, rstride=1, cstride=1,
-                           linewidth=0, antialiased=False)
-    ax.set_box_aspect((1, 1, 0.25), zoom=0.9)            # the height has its own scale
-    ax.set_xlabel("x (mm)", labelpad=16)
-    ax.set_ylabel("y (mm)", labelpad=16)
-    ax.set_zlabel("surface height z (mm)")
-    ax.xaxis.set_major_locator(MaxNLocator(3))
-    ax.yaxis.set_major_locator(MaxNLocator(3))
-    ax.zaxis.set_major_locator(MaxNLocator(2))
-    fig.colorbar(surf, ax=ax, shrink=0.6, pad=0.08, label="surface height z (mm)")
-    fig.subplots_adjust(left=0, right=0.95, bottom=0, top=1)
-    return fig, ax
-
-
 def surface_from_dict(config: dict) -> Surface:
     """Surface from a configuration section: its "type" (a key of `SURFACES`) and the arguments of that class.
 
@@ -369,10 +270,11 @@ def fit_sphere(xy, z, start, weights=None, radius: float | None = None) -> np.nd
     return np.r_[centre, radius]
 
 
-def best_fit_sphere(surface: Surface, r_max: float, through_vertex: bool = False) -> tuple[float, float]:
-    """Sphere centred on the optical axis closest to the surface over the disc r <= `r_max`.
+def axial_lsq_sphere(surface: Surface, r_max: float, through_vertex: bool = False) -> tuple[float, float]:
+    """Least-squares sphere of the surface over the disc r <= `r_max`, centred on the optical axis.
 
-    Least squares along the optical axis over rings of points, each ring weighted by its area.
+    Radius and height minimise the summed squared height differences along the optical axis over rings of points,
+    each ring weighted by its area.
 
     Parameters
     ----------

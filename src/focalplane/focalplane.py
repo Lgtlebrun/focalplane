@@ -1,21 +1,21 @@
 """A populated focal plane, built from a configuration file, and the defocus of its fibres.
 
-The intrinsic defocus is the height of a fibre tip above the focal surface, along the optical axis, at every point
-its fibre can reach: δ(q) = plate height at q + lift of the positioner - surface height at q. δ > 0 puts the tip in
-front of the surface, towards the incoming light (+z, see `surface`). It is evaluated at the centres of a mesh of
-equal triangles on each module, leaving out the corners cut by the fiducials. All lengths and heights in mm.
+The defocus δ is the height of a fibre tip above the focal surface, along the optical axis, at a point its fibre
+reaches: δ(q) = plate height at q + lift of the positioner - surface height at q. δ > 0 puts the tip in front of the
+surface, towards the incoming light (+z, see `surface`). It is evaluated at the centres of a mesh of equal triangles
+on each module, leaving out the corners cut by the fiducials. The piston of a module is the height of its plate
+centre above the focal surface, along z. All lengths and heights in mm.
 """
 from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
 from .module import Module, triangle_mesh
-from .populate import ALIGNMENTS, Paving, normals, on_modules, semi_frameless, sphere_shift, tangent_spheres
-from .surface import Asphere, Surface, best_fit_sphere, surface_from_dict
+from .populate import ALIGNMENTS, Paving, alignment_name, normals, on_modules, semi_frameless
+from .surface import Asphere, Surface, axial_lsq_sphere, surface_from_dict
 
 FIT_OVER = ("module", "patrol_discs")
 SECTIONS = ("surface", "module", "paving")
-NEED_RADIUS = ("tangent_sphere", "common_sphere")
 
 
 def describe(alignment: str, sphere_radius: float | None = None, fit_over: str = "module") -> str:
@@ -26,7 +26,7 @@ def describe(alignment: str, sphere_radius: float | None = None, fit_over: str =
     alignment : str
         One of `populate.ALIGNMENTS`.
     sphere_radius : float, optional
-        Sphere radius (mm) of "tangent_sphere" and "common_sphere", given in the text.
+        Sphere radius (mm) of "fixed_radius_sphere" and "axial_sphere", given in the text.
     fit_over : {"module", "patrol_discs"}, optional
 
     Returns
@@ -35,11 +35,11 @@ def describe(alignment: str, sphere_radius: float | None = None, fit_over: str =
     """
     radius = "" if sphere_radius is None else f"{sphere_radius / 1e3:.2f} m "
     text = {
-        "tangent": "flat module, tangent at its centre",
-        "best_height": "flat module, best height",
-        "own_sphere": "positioners on the module's own sphere",
-        "tangent_sphere": f"positioners on a {radius}sphere, best height",
-        "common_sphere": f"positioners on one {radius}sphere",
+        "tangent": "flat modules, tangent at their centre",
+        "flat_lsq_height": "flat modules, least-squares height",
+        "module_sphere_fit": "positioners on each module's least-squares sphere",
+        "fixed_radius_sphere": f"positioners on a {radius}sphere per module",
+        "axial_sphere": f"positioners on one {radius}sphere on the axis",
     }[alignment]
     if fit_over == "patrol_discs" and alignment != "tangent":
         text += ", fit on the patrol discs"
@@ -64,18 +64,24 @@ class FocalPlane:
         Focus tolerance along the optical axis, ± mm.
     alignment : str, optional
         How the modules and their positioners follow the surface, one of `populate.ALIGNMENTS`: "tangent",
-        "best_height", "own_sphere", "tangent_sphere" or "common_sphere" (see the functions of the same name).
+        "flat_lsq_height", "module_sphere_fit", "fixed_radius_sphere" or "axial_sphere" (see the functions of the
+        same name). The old names "best_height", "own_sphere", "tangent_sphere" and "common_sphere" still work, with
+        a warning.
     fit_over : {"module", "patrol_discs"}, optional
         Points the least-squares fits of the alignment use: every mesh triangle of a module outside the fiducial
         cuts once, or once for each patrol disc that contains it.
-    sphere_radius : float, optional
-        Sphere radius (mm) for "tangent_sphere" and "common_sphere".
+    sphere_radius : float or "fit", optional
+        Radius (mm) of the spheres of "fixed_radius_sphere" and "axial_sphere". "fit": the radius of the focal
+        surface's least-squares sphere over the plate (`surface.axial_lsq_sphere`: centred on the axis, radius and
+        height free, each ring of the disc weighted by its area).
     mesh : int, optional
         Each module is cut into mesh² equal triangles; the defocus is computed at their centres. Every patrol disc
         must hold at least one triangle centre.
 
     Attributes
     ----------
+    fixed_sphere_radius : float
+        The radius `sphere_radius` stands for (mm).
     corners : array (n, 3, 3)
         Corners of each placed module plate (mm).
     lift : array (n, P)
@@ -96,8 +102,8 @@ class FocalPlane:
     --------
     >>> fp = FocalPlane.from_config("configs/must.yaml")
     >>> fp.summary()
-    >>> flat = dataclasses.replace(fp, alignment="best_height")
-    >>> fp.plot_worst_vs_radius("figures/worst", others={"flat module": flat})
+    >>> flat = dataclasses.replace(fp, alignment="flat_lsq_height")
+    >>> fp.plot_worst_vs_radius("figures/worst", others={"flat modules": flat})
     """
 
     surface: Surface
@@ -106,8 +112,9 @@ class FocalPlane:
     tolerance: float
     alignment: str = "tangent"
     fit_over: str = "module"
-    sphere_radius: float | None = None
+    sphere_radius: float | str = "fit"
     mesh: int = 64
+    fixed_sphere_radius: float = field(init=False, repr=False)
     corners: np.ndarray = field(init=False, repr=False)
     lift: np.ndarray = field(init=False, repr=False)
     spheres: np.ndarray | None = field(init=False, repr=False)
@@ -117,10 +124,15 @@ class FocalPlane:
     pairs: tuple = field(init=False, repr=False)
 
     def __post_init__(self):
-        if self.alignment not in ALIGNMENTS:
-            raise ValueError(f"unknown alignment '{self.alignment}': choose one of {', '.join(ALIGNMENTS)}")
+        object.__setattr__(self, "alignment", alignment_name(self.alignment))      # the dataclass is frozen
         if self.fit_over not in FIT_OVER:
             raise ValueError(f"unknown fit_over '{self.fit_over}': choose one of {', '.join(FIT_OVER)}")
+        if self.sphere_radius == "fit":
+            radius, _ = axial_lsq_sphere(self.surface, self.paving.diameter / 2)
+        elif isinstance(self.sphere_radius, (int, float)):
+            radius = float(self.sphere_radius)
+        else:
+            raise ValueError(f"sphere_radius must be a radius in mm or 'fit', not {self.sphere_radius!r}")
         points = triangle_mesh(self.mesh).mean(axis=1)
         pairs = self.module.patrol_pairs(points)
         n_positioners = len(self.module.positioners)
@@ -135,11 +147,11 @@ class FocalPlane:
         weights = uncut.astype(float)
         if self.fit_over == "patrol_discs":
             weights *= np.bincount(pairs[1], minlength=len(points))
-        placed = ALIGNMENTS[self.alignment](self.paving, self.surface, self.module, points, weights, self.sphere_radius)
-        computed = dict(points=points, uncut=uncut, weights=weights, pairs=pairs, corners=placed.corners,
-                        lift=placed.lift, spheres=placed.spheres)
+        placed = ALIGNMENTS[self.alignment](self.paving, self.surface, self.module, points, weights, radius)
+        computed = dict(fixed_sphere_radius=radius, points=points, uncut=uncut, weights=weights, pairs=pairs,
+                        corners=placed.corners, lift=placed.lift, spheres=placed.spheres)
         for name, value in computed.items():
-            object.__setattr__(self, name, value)          # the dataclass is frozen
+            object.__setattr__(self, name, value)
 
     @classmethod
     def from_dict(cls, config: dict) -> "FocalPlane":
@@ -181,7 +193,7 @@ class FocalPlane:
         """
         return {"surface": self.surface.to_dict(), "module": asdict(self.module), "paving": self.paving.to_dict(),
                 "tolerance": float(self.tolerance), "alignment": self.alignment, "fit_over": self.fit_over,
-                "sphere_radius": None if self.sphere_radius is None else float(self.sphere_radius),
+                "sphere_radius": self.sphere_radius if self.sphere_radius == "fit" else float(self.sphere_radius),
                 "mesh": int(self.mesh)}
 
     # geometry
@@ -217,23 +229,10 @@ class FocalPlane:
         return on_modules(self.corners, self.module.positioners)
 
     @property
-    def shift_from_surface(self) -> np.ndarray:
-        """Height (n,) of each module plate centre above the focal surface, along z (mm)."""
+    def piston(self) -> np.ndarray:
+        """Piston (n,) of each module: height of its plate centre above the focal surface, along z (mm)."""
         centres = self.centres
         return centres[:, 2] - self.surface.z(centres[:, :2])
-
-    @property
-    def shift_from_sphere(self) -> np.ndarray:
-        """Height (n,) of each module plate centre above its best-fit sphere of radius `sphere_radius`, along z (mm).
-
-        The sphere touches the plate, as placed, at its centre and is moved along z to its least-squares height on
-        the focal surface, over the same points and weights as the alignment fits: the sphere of "tangent_sphere",
-        for which the shift is 0.
-        """
-        if self.sphere_radius is None:
-            raise ValueError("the shift from the best-fit sphere needs sphere_radius (mm)")
-        spheres = tangent_spheres(self.corners, self.sphere_radius)
-        return -sphere_shift(spheres, self.corners, self.surface, self.points, self.weights)
 
     def triangles(self) -> np.ndarray:
         """Corners (n, T, 3, 3) of the mesh triangles on every module (mm)."""
@@ -285,26 +284,27 @@ class FocalPlane:
         return self.defocus_at(self.points)
 
     def worst_per_module(self) -> np.ndarray:
-        """Largest |fibre tip - surface height| (n,) in each module, over its patrol discs (mm)."""
+        """Worst |defocus| (n,) in each module (mm): the largest over every fibre, at every point it reaches."""
         return np.nanmax(np.abs(self.fibre_defocus()), axis=1)
 
     def summary(self) -> dict:
-        """Fibre tip - surface height over all patrol discs.
+        """Defocus over the whole focal plane.
 
-        Every fibre counts at every mesh triangle it can reach (`fibre_defocus`): a triangle inside two patrol discs
-        counts twice, once for each fibre. The same statistics with each reachable triangle counted once, for its
-        nearest positioner, follow from `defocus_map`.
+        The worst value is taken over every fibre at every point it reaches (`fibre_defocus`). The rms and the share
+        in focus are taken over the reachable area, each mesh triangle once, for its nearest positioner
+        (`defocus_map`); the triangles are equal, so shares of triangles are shares of area.
 
         Returns
         -------
         dict
-            "worst": largest |tip - surface| (mm), "rms": root mean square (mm), "within": fraction of the
-            (positioner, triangle) pairs inside ± tolerance.
+            "worst": worst |defocus| (mm); "worst_module": index of the module where it is; "rms": rms defocus
+            over the reachable area (mm); "in_focus": share of the reachable area with |defocus| <= tolerance.
         """
-        dz = self.fibre_defocus()
+        worst = self.worst_per_module()
+        dz = self.defocus_map()
         dz = np.abs(dz[~np.isnan(dz)])
-        return {"worst": float(dz.max()), "rms": float(np.sqrt(np.mean(dz**2))),
-                "within": float(np.mean(dz <= self.tolerance))}
+        return {"worst": float(worst.max()), "worst_module": int(np.argmax(worst)),
+                "rms": float(np.sqrt(np.mean(dz**2))), "in_focus": float(np.mean(dz <= self.tolerance))}
 
     def clearances(self) -> tuple[np.ndarray, np.ndarray]:
         """Clearance between the bodies of neighbouring modules (`Module.body_length` must be set).
@@ -327,9 +327,9 @@ class FocalPlane:
     def view(self, path, mesh: int = 24):
         """Write a 3D viewer of the focal plane: one HTML file, which opens offline in any browser.
 
-        The viewer rotates, zooms and pans; checkboxes show the plates, bodies, positioners, fiducials and focal
-        surface, colliding bodies in red and the fibre tip - surface height in colour; a cut hides the modules on
-        one side of a plane; clicking a module shows its numbers.
+        The viewer colours the modules by the defocus, the worst |defocus| per module, the body clearance, the
+        piston or the positioner lift; it rotates, zooms and pans, a cut hides the modules on one side of a plane,
+        and clicking a module shows its numbers.
 
         Parameters
         ----------
@@ -349,25 +349,32 @@ class FocalPlane:
     @property
     def description(self) -> str:
         """The alignment in plain words, for legends (see `describe`)."""
-        return describe(self.alignment, self.sphere_radius, self.fit_over)
+        return describe(self.alignment, self.fixed_sphere_radius, self.fit_over)
 
     @property
     def strategy(self) -> list[str]:
-        """How the modules and their positioners follow the surface, in two plain sentences."""
-        radius = f"{(self.sphere_radius or 0) / 1e3:.2f} m"
+        """How the modules and their positioners follow the surface, in plain sentences."""
+        radius = f"{self.fixed_sphere_radius / 1e3:.2f} m"
         tangent = "Modules: flat, tangent to the focal surface at their centre"
+        lsq = "least-squares height (minimum of the summed (sphere - surface)² over the module)"
         modules, positioners = {
             "tangent": (tangent, "in the module plate"),
-            "best_height": (tangent + ", then moved along z to their least-squares height", "in the module plate"),
-            "own_sphere": (tangent, "on each module's own best-fit sphere"),
-            "tangent_sphere": (tangent + ", then moved along z with their sphere to its least-squares height",
-                               f"on a {radius} sphere touching the module at its centre"),
-            "common_sphere": (f"Modules: flat, tangent to one {radius} sphere on the optical axis, at its least-squares "
-                              f"height", "on that sphere"),
+            "flat_lsq_height": (tangent + ", then moved along z to their least-squares height (minimum of the summed "
+                                "(plate - surface)² over the module)", "in the module plate"),
+            "module_sphere_fit": (tangent, "on each module's least-squares sphere (centre and radius free)"),
+            "fixed_radius_sphere": (tangent + f", then moved along z with their sphere to its {lsq}",
+                                    f"on a {radius} sphere touching the module at its centre"),
+            "axial_sphere": (f"Modules: flat, tangent to one {radius} sphere centred on the optical axis, at its "
+                             f"{lsq.replace('module', 'plate')}", "on that sphere"),
         }[self.alignment]
         if self.fit_over == "patrol_discs" and self.alignment != "tangent":
             modules += "; fits over the patrol discs"
-        return [modules + ".", f"Positioners: {positioners}; the fibre tips move parallel to the plate."]
+        lines = [modules + ".", f"Positioners: {positioners}; the fibre tips move parallel to the plate."]
+        if self.alignment in ("fixed_radius_sphere", "axial_sphere"):
+            lines.append(f"Sphere radius {self.fixed_sphere_radius:.1f} mm: " + (
+                "the focal surface's least-squares sphere over the plate." if self.sphere_radius == "fit"
+                else "given in the configuration."))
+        return lines
 
     # plots
 
@@ -388,36 +395,53 @@ class FocalPlane:
         m = int(np.argmin(self.centre_distance)) if m is None else m
         return self.module.plot(figpath, corner_cut=self.paving.corner_cut[m])
 
-    def plot_layout(self, figpath=None):
-        """Top view of the plate: modules coloured by their tilt from the optical axis, and the fiducials.
+    def plot_layout(self, figpath=None, values=None, label: str | None = None):
+        """Top view of the plate, each module coloured by one value.
 
         Parameters
         ----------
         figpath : str or Path, optional
             Save the figure there (PDF when the path has no suffix).
+        values : array (n,), optional
+            One value per module, with `label`. Default: the worst |defocus| per module (µm), on a scale from 0 to
+            the tolerance.
+        label : str, optional
+            Colour-bar label of `values`, in plain words with the unit.
 
         Returns
         -------
         fig, ax
         """
-        import llplot
         import matplotlib.pyplot as plt
         from matplotlib.collections import PolyCollection
 
-        from .plotting import SEQUENTIAL, save
+        from .plotting import DIVERGING, SEQUENTIAL, save
 
+        extend = "neither"
+        if values is None:
+            values, label = 1e3 * self.worst_per_module(), "worst defocus in the module, either sign (µm)"
+            lo, hi, cmap = 0.0, 1e3 * self.tolerance, SEQUENTIAL
+            extend = "max" if values.max() > hi else "neither"
+        else:
+            if label is None:
+                raise ValueError("give the label of the values, in plain words with the unit")
+            values = np.asarray(values, dtype=float)
+            if values.min() < 0 < values.max():
+                hi = np.abs(values).max()
+                lo, cmap = -hi, DIVERGING
+            else:
+                lo, hi, cmap = values.min(), values.max(), SEQUENTIAL
         fig, ax = plt.subplots(figsize=(6.5, 5.5))
-        modules = PolyCollection(self.corners[..., :2], array=np.degrees(self.tilt), cmap=SEQUENTIAL, edgecolor="none")
-        modules.set_clim(0, None)
+        modules = PolyCollection(self.corners[..., :2], array=values, cmap=cmap, edgecolor="none")
+        modules.set_clim(lo, hi)
         ax.add_collection(modules)
-        ax.plot(*self.paving.fiducials.T, "o", color=llplot.INK2, markersize=1.5, label="fiducial")
         self._plate(ax)
-        ax.legend(loc="upper right")
-        fig.colorbar(modules, ax=ax, label="module tilt from the optical axis (deg)")
+        fig.colorbar(modules, ax=ax, label=label, extend=extend)
         save(fig, figpath)
         return fig, ax
 
-    def plot_defocus(self, figpath=None, kind: str = "fibres", zoom: bool = False, pixel: float = 1.0):
+    def plot_defocus(self, figpath=None, kind: str = "fibres", zoom: bool = False, pixel: float = 1.0,
+                     vmax: float | None = None):
         """Map of the defocus over the plate.
 
         The whole plate is drawn as an image of square pixels, each with the value of the mesh triangle it falls in;
@@ -428,12 +452,15 @@ class FocalPlane:
         figpath : str or Path, optional
             Save the figure there (PDF when the path has no suffix).
         kind : {"fibres", "plate"}, optional
-            "fibres": fibre tip - surface height of the nearest positioner, where a fibre reaches (`defocus_map`);
-            "plate": plate - surface height over the whole module (`plate_defocus`).
+            "fibres": defocus of the nearest positioner, where a fibre reaches (`defocus_map`); "plate": height of
+            the module plate above the focal surface, over the whole module (`plate_defocus`).
         zoom : bool, optional
-            Add a panel, left, on the module with the largest gap and its neighbour above or below.
+            Add a panel, left, on the module with the largest |value| and its neighbour above or below.
         pixel : float, optional
             Pixel side of the whole-plate image (mm).
+        vmax : float, optional
+            The colour scale runs from -vmax to +vmax (µm); default the tolerance, so that maps of different focal
+            planes compare. Values beyond it take the end colours.
 
         Returns
         -------
@@ -446,13 +473,14 @@ class FocalPlane:
         from .plotting import DIVERGING, save
 
         if kind == "fibres":
-            values, label = self.defocus_map(), "fibre tip - surface height (µm), nearest positioner"
+            values, label = self.defocus_map(), "defocus, nearest positioner (µm)\n+ = fibre tip towards the light"
         elif kind == "plate":
-            values, label = self.plate_defocus(), "module - surface height (µm)"
+            values, label = self.plate_defocus(), "plate height above the focal surface (µm)\n+ = towards the light"
         else:
             raise ValueError(f"unknown kind '{kind}': choose fibres or plate")
         values = 1e3 * values
-        lim = np.nanmax(np.abs(values))
+        lim = 1e3 * self.tolerance if vmax is None else vmax
+        extend = "both" if np.nanmax(np.abs(values)) > lim else "neither"
 
         def draw_plate(ax):
             image, extent = self._raster(values, pixel)
@@ -464,7 +492,7 @@ class FocalPlane:
         if not zoom:
             fig, ax = plt.subplots(figsize=(7, 6))
             shown = draw_plate(ax)
-            fig.colorbar(shown, ax=ax, label=label)
+            fig.colorbar(shown, ax=ax, label=label, extend=extend)
             save(fig, figpath)
             return fig, ax
 
@@ -496,12 +524,12 @@ class FocalPlane:
         ax.indicate_inset([*lo, *(hi - lo)], edgecolor="k")
         for y in (lo[1], hi[1]):                    # the zoom's right corners to the box's left ones
             fig.add_artist(ConnectionPatch((hi[0], y), (lo[0], y), "data", axesA=ax_zoom, axesB=ax, color="k", alpha=0.5))
-        fig.colorbar(shown, cax=ax.inset_axes([1.04, 0, 0.04, 1]), label=label)
+        fig.colorbar(shown, cax=ax.inset_axes([1.04, 0, 0.04, 1]), label=label, extend=extend)
         save(fig, figpath)
         return fig, (ax_zoom, ax)
 
     def plot_worst_vs_radius(self, figpath=None, others: dict | None = None, label: str | None = None):
-        """Largest fibre tip - surface gap in each module against the distance of its centre from the plate centre.
+        """Worst |defocus| in each module against the distance of its centre from the optical axis.
 
         Parameters
         ----------
@@ -536,16 +564,17 @@ class FocalPlane:
                    label=f"tolerance (±{1e3 * self.tolerance:.0f} µm)")
         ax.set_xlim(0, self.paving.diameter / 2)
         ax.set_ylim(0, 1.1e3 * top)
-        ax.set_xlabel("distance of the module centre from the plate centre (mm)")
-        ax.set_ylabel("largest fibre tip - surface height gap\nwithin the patrol discs (µm)")
+        ax.set_xlabel("distance of the module centre from the optical axis (mm)")
+        ax.set_ylabel("worst defocus in the module,\neither sign (µm)")
         fig.legend(loc="outside lower center", ncols=2)
         save(fig, figpath)
         return fig, ax
 
     def plot_sphere_radii(self, figpath=None):
-        """Radius of each module's sphere against its distance from the plate centre.
+        """Radius of each module's least-squares sphere ("module_sphere_fit") against its distance from the axis.
 
-        For an `Asphere`, its radii of curvature along the plate radius and around the axis are drawn too.
+        The radius of the focal surface's least-squares sphere over the plate is drawn as a line and, for an
+        `Asphere`, its radii of curvature along the plate radius and around the axis as curves.
 
         Parameters
         ----------
@@ -560,26 +589,26 @@ class FocalPlane:
 
         from .plotting import ALIGNMENT_COLOURS, CURVATURE_COLOURS, save
 
-        if self.spheres is None:
-            raise ValueError(f"alignment '{self.alignment}' has no spheres: use own_sphere, tangent_sphere or "
-                             f"common_sphere")
+        if self.alignment != "module_sphere_fit":
+            raise ValueError(f"alignment '{self.alignment}' does not fit a sphere per module: use module_sphere_fit")
         r_max = self.paving.diameter / 2
-        plate_radius, _ = best_fit_sphere(self.surface, r_max)
+        plate_radius, _ = axial_lsq_sphere(self.surface, r_max)
         radii = self.spheres[:, 3]
         fig, ax = plt.subplots(figsize=(6, 4))
         if isinstance(self.surface, Asphere):
             r = np.linspace(1, r_max, 500)
             along, around = self.surface.curvature_radii(r)
-            ax.plot(r, along / 1e3, color=CURVATURE_COLOURS["along"], marker="", label="asphere, along the plate radius")
-            ax.plot(r, around / 1e3, color=CURVATURE_COLOURS["around"], marker="", label="asphere, around the axis")
-        label = {"own_sphere": "best-fit sphere of each module",
-                 "common_sphere": "sphere shared by all modules"}.get(self.alignment, "sphere of each module")
+            ax.plot(r, along / 1e3, color=CURVATURE_COLOURS["along"], marker="",
+                    label="focal surface, along the plate radius")
+            ax.plot(r, around / 1e3, color=CURVATURE_COLOURS["around"], marker="",
+                    label="focal surface, around the axis")
         ax.plot(self.centre_distance, radii / 1e3, "o", color=ALIGNMENT_COLOURS[self.alignment], markersize=4,
-                label=label)
-        ax.axhline(plate_radius / 1e3, color="k", linestyle="--", linewidth=1, label="best-fit sphere of the whole plate")
+                label="least-squares sphere of each module")
+        ax.axhline(plate_radius / 1e3, color="k", linestyle="--", linewidth=1,
+                   label=f"least-squares sphere of the focal surface over the plate ({plate_radius / 1e3:.2f} m)")
         ax.set_xlim(0, r_max)
         ax.set_ylim(0.8 * min(radii.min(), plate_radius) / 1e3, 1.5 * max(radii.max(), plate_radius) / 1e3)
-        ax.set_xlabel("distance from the plate centre (mm)")
+        ax.set_xlabel("distance from the optical axis (mm)")
         ax.set_ylabel("radius of curvature (m)")
         ax.legend(loc="upper left")
         save(fig, figpath)
